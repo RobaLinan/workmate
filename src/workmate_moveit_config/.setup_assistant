@@ -1,0 +1,25 @@
+moveit_setup_assistant_config:
+  urdf:
+    package: workmate_description
+    relative_path: urdf/workmate_4axis_final.urdf
+  srdf:
+    relative_path: config/workmate_4axis_final.srdf
+  package_settings:
+    author_name: Roba Lee
+    author_email: robalinan@gmail.com
+    generated_timestamp: 1775628478
+  control_xacro:
+    command:
+      - position
+    state:
+      - position
+      - velocity
+  modified_urdf:
+    xacros:
+      - control_xacro
+  control_xacro:
+    command:
+      - position
+    state:
+      - position
+      - velocity

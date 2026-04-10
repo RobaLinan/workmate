@@ -1,0 +1,165 @@
+<?xml version="1.0"?>
+<!--
+WorkMate 4轴机器人URDF - 最终版 (V5)
+
+Visual/Origin 最终值（毫米）：
+  base_link: 0 0 0
+  link1: 0 0 -26
+  link2: 0 0 -28
+  link3: 0 0 -100
+  link4: 0 0 -25
+
+DH参数（毫米）：
+  joint1: 0 0 52.10
+  joint2: 0 0 55.81
+  joint3: 66.76 0 170
+  joint4: 127 0 13
+
+经过多轮调试得到的最终版本
+-->
+
+<robot name="workmate_4axis_final">
+  <material name="blue">
+    <color rgba="0.0 0.0 0.8 1.0"/>
+  </material>
+  <material name="red">
+    <color rgba="0.8 0.0 0.0 1.0"/>
+  </material>
+  <material name="green">
+    <color rgba="0.0 0.8 0.0 1.0"/>
+  </material>
+  <material name="yellow">
+    <color rgba="0.8 0.8 0.0 1.0"/>
+  </material>
+  <material name="purple">
+    <color rgba="0.8 0.0 0.8 1.0"/>
+  </material>
+  <link name="base_link">
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://workmate_description/meshes/base.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="blue"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 0.0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://workmate_description/meshes/base.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0 0 0"/>
+      <mass value="5.0"/>
+      <inertia ixx="0.1" ixy="0" ixz="0" iyy="0.1" iyz="0" izz="0.1"/>
+    </inertial>
+  </link>
+  <link name="link1">
+    <visual>
+      <origin xyz="0.0 0.0 -0.050" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://workmate_description/meshes/joint_base_yaw.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="red"/>
+    </visual>
+    <collision>
+      <origin xyz="0.0 0.0 -0.050" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://workmate_description/meshes/joint_base_yaw.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.0 0.0 -0.050" rpy="0 0 0"/>
+      <mass value="2.0"/>
+      <inertia ixx="0.05" ixy="0" ixz="0" iyy="0.05" iyz="0" izz="0.05"/>
+    </inertial>
+  </link>
+  <link name="link2">
+    <visual>
+      <origin xyz="0.009 0.0 -0.095" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://workmate_description/meshes/joint_shoulder_pitch.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="green"/>
+    </visual>
+    <collision>
+      <origin xyz="0.009 0.0 -0.095" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://workmate_description/meshes/joint_shoulder_pitch.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.009 0.0 -0.095" rpy="0 0 0"/>
+      <mass value="2.0"/>
+      <inertia ixx="0.05" ixy="0" ixz="0" iyy="0.05" iyz="0" izz="0.05"/>
+    </inertial>
+  </link>
+  <link name="link3">
+    <visual>
+      <origin xyz="0.005 0.0 -0.270" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://workmate_description/meshes/joint_elbow_pitch.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="yellow"/>
+    </visual>
+    <collision>
+      <origin xyz="0.005 0.0 -0.278" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://workmate_description/meshes/joint_elbow_pitch.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.005 0.0 -0.278" rpy="0 0 0"/>
+      <mass value="2.0"/>
+      <inertia ixx="0.05" ixy="0" ixz="0" iyy="0.05" iyz="0" izz="0.05"/>
+    </inertial>
+  </link>
+  <link name="link4">
+    <visual>
+      <origin xyz="0.095 -0.002 -0.35" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://workmate_description/meshes/joint_head_pitch.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="purple"/>
+    </visual>
+    <collision>
+      <origin xyz="0.095 -0.002 -0.35" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="package://workmate_description/meshes/joint_head_pitch.stl" scale="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0.095 -0.002 -0.35" rpy="0 0 0"/>
+      <mass value="2.0"/>
+      <inertia ixx="0.05" ixy="0" ixz="0" iyy="0.05" iyz="0" izz="0.05"/>
+    </inertial>
+  </link>
+  <joint name="joint1" type="revolute">
+    <parent link="base_link"/>
+    <child link="link1"/>
+    <origin xyz="0.0 0.0 0.0521" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.14" upper="3.14" effort="50.0" velocity="2.0"/>
+  </joint>
+  <joint name="joint2" type="revolute">
+    <parent link="link1"/>
+    <child link="link2"/>
+    <origin xyz="-0.008 0.0 0.0456" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.57" upper="1.57" effort="50.0" velocity="2.0"/>
+  </joint>
+  <joint name="joint3" type="revolute">
+    <parent link="link2"/>
+    <child link="link3"/>
+    <origin xyz="0.00676 0.0 0.17" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.57" upper="1.57" effort="50.0" velocity="2.0"/>
+  </joint>
+  <joint name="joint4" type="revolute">
+    <parent link="link3"/>
+    <child link="link4"/>
+    <origin xyz="-0.087 0.0 0.075" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.57" upper="1.57" effort="50.0" velocity="2.0"/>
+  </joint>
+</robot>

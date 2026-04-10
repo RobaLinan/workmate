@@ -1,0 +1,23 @@
+controller_manager:
+  ros__parameters:
+    update_rate: 50  # 控制频率 50Hz (每秒计算50次)
+
+    # 1. 关节状态广播器：负责把底层读到的状态广播给 RViz2
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+
+    # 2. 关节轨迹控制器：负责接收 MoveIt2 的平滑轨迹并下发
+    workmate_arm_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+workmate_arm_controller:
+  ros__parameters:
+    joints:
+      - joint1
+      - joint2
+      - joint3
+      - joint4
+    command_interfaces:
+      - position
+    state_interfaces:
+      - position
