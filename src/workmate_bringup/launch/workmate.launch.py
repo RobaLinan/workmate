@@ -76,6 +76,15 @@ def generate_launch_description():
         output='screen',
     )
 
+    expression_node = Node(
+        package='robot_expression',
+        executable='expression_node',
+        name='expression_node',
+        # 如果你的板子没有外接屏幕，或者在 SSH 下运行，可能需要配置环境变量
+        # env={'DISPLAY': ':0'},
+        output='screen',
+    )
+
     return LaunchDescription([
         # 1. MoveIt 核心动力学栈
         moveit_demo,
@@ -115,4 +124,7 @@ def generate_launch_description():
             executable='robot_bridge',
             name='robot_bridge',
         ),
+
+        # 6. 脸
+        expression_node
     ])
