@@ -1,4 +1,5 @@
 import os
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import IncludeLaunchDescription, DeclareLaunchArgument
@@ -7,25 +8,78 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch.substitutions import Command
 
+def load_file(package_name, file_path):
+    package_path = get_package_share_directory(package_name)
+    absolute_file_path = os.path.join(package_path, file_path)
+    try:
+        with open(absolute_file_path, 'r') as file:
+            return file.read()
+    except EnvironmentError:
+        return None
+
+def load_yaml(package_name, file_path):
+    package_path = get_package_share_directory(package_name)
+    absolute_file_path = os.path.join(package_path, file_path)
+    try:
+        with open(absolute_file_path, 'r') as file:
+            return yaml.safe_load(file)
+    except EnvironmentError:
+        return None
+
 def generate_launch_description():
-    # 获取 moveit_config 包的路径
     moveit_config_path = get_package_share_directory('workmate_moveit_config')
-    
-    # 包含 MoveIt 的 demo.launch.py，但关闭 rviz
+
+    #包含 MoveIt 的 demo.launch.py，关闭 rviz
     moveit_demo = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(moveit_config_path, 'launch', 'demo.launch.py')
         ),
         launch_arguments={
-            'use_rviz': 'false',  # 👑 核心：禁用 RViz 界面
+            'use_rviz': 'false',
             'use_sim_time': 'false'
         }.items()
     )
 
+    moveit_config_path = get_package_share_directory('workmate_moveit_config')
+
+    # 1. 动态编译 XACRO 文件（缝合 URDF 和 ros2_control）
+    xacro_file = os.path.join(moveit_config_path, 'config', 'workmate_4axis_final.urdf.xacro')
+    robot_description_content = Command(['xacro ', xacro_file])
+    robot_description = {'robot_description': robot_description_content}
+
+    # 2. 读取 SRDF 文件（这个是纯文本，直接读即可）
+    srdf_file = os.path.join(moveit_config_path, 'config', 'workmate_4axis_final.srdf')
+    with open(srdf_file, 'r') as f:
+        semantic_content = f.read()
+    robot_description_semantic = {'robot_description_semantic': semantic_content}
+
+    # 3. 读取 4 轴逆解配置
+    kinematics_yaml = load_yaml('workmate_moveit_config', 'config/kinematics.yaml')
+    robot_description_kinematics = {'robot_description_kinematics': kinematics_yaml}
+
+    # 4. 组装 Servo 节点 (终极清爽版)
+    # 第一步：把刚才纯净的 YAML 读取成一个 Python 字典
+    servo_yaml = load_yaml('workmate_moveit_config', 'config/servo_config.yaml')
+    # 第二步：在 Python 层面直接给它套上官方强制要求的唯一前缀
+    servo_params = {'moveit_servo': servo_yaml} 
+
+    servo_node = Node(
+        package='moveit_servo',
+        executable='servo_node_main',
+        name='servo_node',
+        parameters=[
+            servo_params,  # 👈 抛弃路径，直接把处理好的终极字典扔进去！
+            robot_description,
+            robot_description_semantic,
+            robot_description_kinematics,
+        ],
+        output='screen',
+    )
 
     return LaunchDescription([
         # 1. MoveIt 核心动力学栈
         moveit_demo,
+        servo_node,
 
         # 2. 【眼】摄像头节点
         Node(
