@@ -76,7 +76,7 @@ class RobotExpressionNode(Node):
             # 创建窗口（无边框，适合嵌入式屏幕）
             self.screen = pygame.display.set_mode(
                 (SCREEN_SIZE, SCREEN_SIZE),
-                pygame.NOFRAME | pygame.DOUBLEBUF
+                pygame.NOFRAME | pygame.DOUBLEBUF | pygame.FULLSCREEN
             )
             pygame.mouse.set_visible(False)
             pygame.display.set_caption("Robot Face - ROS2")

@@ -55,6 +55,7 @@ private:
         
         set_led_color(0x0000FF); // 初始蓝光
         set_led_effect(1); 
+	set_led_speed(1);
     }
 
     void write_cmd(uint16_t resid, uint16_t cmdid, const std::vector<uint8_t>& payload) {
@@ -96,6 +97,7 @@ private:
     }
 
     void set_led_effect(uint8_t mode) { write_cmd(20, 12, {mode}); }
+    void set_led_speed(uint8_t speed) { write_cmd(20, 15, {speed}); }
 
     // --- ROS 回调 ---
     void timer_callback() {
@@ -104,35 +106,50 @@ private:
             auto energy_data = read_cmd(33, 80, 17);
             float energies[4];
             std::memcpy(energies, energy_data.data(), 16);
-            
+
             float max_e = 0;
             for(int i=0; i<4; ++i) if(energies[i] > max_e) max_e = energies[i];
 
-            // VAD 逻辑
-            bool speaking = (max_e > this->get_parameter("vad_threshold").as_double());
+            // 判断这一瞬间是否大于阈值
+            bool speaking_instant = (max_e > this->get_parameter("vad_threshold").as_double());
+
+            // 发布 VAD 原始状态给 ROS
             auto vad_msg = std_msgs::msg::Bool();
-            vad_msg.data = speaking;
+            vad_msg.data = speaking_instant;
             pub_vad_->publish(vad_msg);
 
-            if (speaking) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                // 读取 DoA
+            if (speaking_instant) {
+                // 只要一有声音，立刻重置静音计数器
+                silence_counter_ = 0;
+
+                // 【单次触发逻辑】如果之前是安静的，现在变成说话了
+                if (!is_currently_speaking_) {
+                    set_led_color(0x00FF00); // 变绿
+                    is_currently_speaking_ = true;
+                }
+
+                // 读取 DoA (读取角度不需要做防抖，只要有声音就读)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 auto doa_data = read_cmd(33, 75, 17);
                 float azimuths[4];
                 std::memcpy(azimuths, doa_data.data(), 16);
-                
-                auto doa_msg = std_msgs::msg::Float32();
-		// 将弧度转换为角度，并确保在 0~360 范围内
+
                 float deg = azimuths[3] * (180.0f / 3.14159265f);
                 if (deg < 0) deg += 360.0f;
 
+                auto doa_msg = std_msgs::msg::Float32();
                 doa_msg.data = deg;
                 pub_doa_->publish(doa_msg);
-                
-                // 视觉反馈：检测到语音时变绿
-                set_led_color(0x00FF00);
+
             } else {
-                set_led_color(0x0000FF);
+                // 这一瞬间没声音，累加静音计数器
+                silence_counter_++;
+
+                // 【防抖逻辑】只有当连续 1 秒 (SILENCE_TIMEOUT) 都没声音，且当前灯还是绿色时
+                if (silence_counter_ >= SILENCE_TIMEOUT && is_currently_speaking_) {
+                    set_led_color(0x0000FF); // 切回待机蓝光
+                    is_currently_speaking_ = false;
+                }
             }
         } catch (...) {
             RCLCPP_WARN(this->get_logger(), "硬件通信抖动...");
@@ -146,6 +163,9 @@ private:
     rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr pub_vad_;
     rclcpp::Subscription<std_msgs::msg::UInt32>::SharedPtr sub_led_color_;
     rclcpp::TimerBase::SharedPtr timer_;
+    bool is_currently_speaking_ = false; // 当前记录的说话状态
+    int silence_counter_ = 0;            // 静音计数器
+    const int SILENCE_TIMEOUT = 10;      // 10 * 100ms = 1秒的防抖挂起时间
 };
 
 int main(int argc, char** argv) {

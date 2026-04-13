@@ -162,4 +162,9 @@ DH参数（毫米）：
     <axis xyz="0 1 0"/>
     <limit lower="-1.57" upper="1.57" effort="50.0" velocity="2.0"/>
   </joint>
+  <gazebo>
+    <plugin name="gazebo_ros2_control" filename="libgazebo_ros2_control.so">
+      <parameters>$(find workmate_moveit_config)/config/ros2_controllers.yaml</parameters>
+    </plugin>
+  </gazebo>
 </robot>
