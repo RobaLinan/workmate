@@ -8,74 +8,99 @@ class MicroRosBridge(Node):
     def __init__(self):
         super().__init__('moveit_to_microros_bridge')
 
-        # 1. 订阅 ros2_control 的状态
         self.sub = self.create_subscription(
             JointTrajectoryControllerState,
             '/arm_controller/controller_state',
-            self.state_cb,
-            10)
-
-        # 2. 发布给 ESP32 的指令
-        self.pub = self.create_publisher(
-            JointState,
-            '/joint_commands',
-            10)
-
-        # 3. 监听 ESP32 的反馈
+            self.state_cb, 10)
+        self.pub = self.create_publisher(JointState, '/joint_commands', 10)
         self.state_sub = self.create_subscription(
             JointState, '/esp_joint_states', self.esp_state_cb, qos_profile_sensor_data)
+        self.state_pub = self.create_publisher(JointState, '/joint_states', 10)
 
-        # 4. 发布给 MoveIt 的状态
-        self.state_pub = self.create_publisher(
-            JointState, '/joint_states', 10)
+        # 状态记忆变量
+        self.real_hardware_positions = None
+        self.last_sent_positions = None
 
-        self.get_logger().info("Micro-ROS 桥梁已上线！已开启 joint2 单轴物理反转外挂！")
+        self.get_logger().info("Micro-ROS 桥梁已上线！工业级丝滑透传与防抽搐已激活！")
 
     def state_cb(self, msg):
+        # 👑 终极防御 1：如果 MoveIt 发来空数据，直接丢弃，防止崩溃
+        if not msg.joint_names or not msg.desired.positions:
+            return 
+
         cmd_msg = JointState()
         cmd_msg.header.stamp = self.get_clock().now().to_msg()
         cmd_msg.name = msg.joint_names
         
         desired_positions = list(msg.desired.positions)
 
-        try:
-            idx = msg.joint_names.index('joint3')
-            desired_positions[idx] = -desired_positions[idx]
-        except ValueError:
-            pass # 万一这包数据里没包含 joint2，就不管它
-        try:
-            idx = msg.joint_names.index('joint4')
-            desired_positions[idx] = -desired_positions[idx]
-        except ValueError:
-            pass # 万一这包数据里没包含 joint2，就不管它
+        # 👑 终极防御 2：确保记忆数组不为空，且长度必须和 MoveIt 发来的长度一致
+        if self.last_sent_positions is None or len(self.last_sent_positions) != len(desired_positions):
+            if self.real_hardware_positions is not None and len(self.real_hardware_positions) == len(desired_positions):
+                self.last_sent_positions = list(self.real_hardware_positions)
+            else:
+                self.last_sent_positions = list(desired_positions)
 
-        cmd_msg.position = desired_positions 
+        # ==========================================
+        # 👑 智能减震器：只拦“疯狗跳”，丝滑放行 MoveIt 轨迹
+        # ==========================================
+        for i in range(len(desired_positions)):
+            diff = desired_positions[i] - self.last_sent_positions[i]
+            
+            # 拦截开机或异常的突变 (> 0.2 弧度)
+            if abs(diff) > 0.2:
+                if diff > 0:
+                    self.last_sent_positions[i] += 0.01
+                else:
+                    self.last_sent_positions[i] -= 0.01
+            else:
+                # 正常的 MoveIt 轨迹，绝对不拦截，原汁原味透传！
+                self.last_sent_positions[i] = desired_positions[i]
+
+        final_cmds = list(self.last_sent_positions)
+
+        # ==========================================
+        # 极性反转 (维持原样)
+        # ==========================================
+        for target_joint in ['joint3', 'joint4']:
+            try:
+                idx = msg.joint_names.index(target_joint)
+                final_cmds[idx] = -final_cmds[idx]
+            except ValueError:
+                pass
+
+        cmd_msg.position = final_cmds
         self.pub.publish(cmd_msg)
 
     def esp_state_cb(self, msg):
+        # 👑 终极防御 3：防止 ESP32 发送空数据导致崩溃
+        if not msg.name or not msg.position:
+            return
+
         msg.header.stamp = self.get_clock().now().to_msg()
         current_positions = list(msg.position)
 
-        try:
-            idx = msg.name.index('joint3')
-            current_positions[idx] = -current_positions[idx]
-        except ValueError:
-            pass
-        try:
-            idx = msg.name.index('joint4')
-            current_positions[idx] = -current_positions[idx]
-        except ValueError:
-            pass
+        for target_joint in ['joint3', 'joint4']:
+            try:
+                idx = msg.name.index(target_joint)
+                current_positions[idx] = -current_positions[idx]
+            except ValueError:
+                pass
 
+        self.real_hardware_positions = list(current_positions)
         msg.position = current_positions
         self.state_pub.publish(msg)
 
-def main():
-    rclpy.init()
+def main(args=None):
+    rclpy.init(args=args)
     node = MicroRosBridge()
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 if __name__ == '__main__':
     main()

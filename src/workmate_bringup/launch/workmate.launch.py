@@ -87,7 +87,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         # 1. MoveIt 核心动力学栈
-        moveit_demo,
+        # moveit_demo,
         # servo_node,
 
         # 2. 【眼】摄像头节点
