@@ -12,7 +12,7 @@ public:
         init_hardware();
 
         // 2. 声明参数
-        this->declare_parameter("vad_threshold", 1000000.0);
+        this->declare_parameter("vad_threshold", 100000.0);
         this->declare_parameter("poll_rate_ms", 100);
 
         // 3. 创建发布器

@@ -30,15 +30,15 @@ def generate_launch_description():
     moveit_config_path = get_package_share_directory('workmate_moveit_config')
 
     #包含 MoveIt 的 demo.launch.py，关闭 rviz
-    moveit_demo = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(moveit_config_path, 'launch', 'demo.launch.py')
-        ),
-        launch_arguments={
-            'use_rviz': 'false',
-            'use_sim_time': 'false'
-        }.items()
-    )
+    # moveit_demo = IncludeLaunchDescription(
+        # PythonLaunchDescriptionSource(
+            # os.path.join(moveit_config_path, 'launch', 'demo.launch.py')
+        # ),
+        # launch_arguments={
+            # 'use_rviz': 'false',
+            # 'use_sim_time': 'false'
+        # }.items()
+    # )
 
     moveit_config_path = get_package_share_directory('workmate_moveit_config')
 
@@ -76,6 +76,39 @@ def generate_launch_description():
         output='screen',
     )
 
+    rsp_node = Node(
+        package='robot_state_publisher',
+        executable='robot_state_publisher',
+        name='robot_state_publisher',
+        output='screen',
+        parameters=[robot_description] # 把上面解析好的 URDF 喂给它
+    )
+
+	# 找到你的控制器配置文件
+    ros2_controllers_path = os.path.join(moveit_config_path, 'config', 'ros2_controllers.yaml')
+
+    # 1. 启动 Controller Manager (控制器的核心管家)
+    ros2_control_node = Node(
+        package='controller_manager',
+        executable='ros2_control_node',
+        parameters=[robot_description, ros2_controllers_path],
+        output='screen',
+    )
+
+    # 2. 唤醒 joint_state_broadcaster (负责把关节状态发布出去)
+    joint_state_broadcaster_spawner = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['joint_state_broadcaster', '--controller-manager', '/controller_manager'],
+    )
+
+    # 3. 唤醒 arm_controller (👉 这个就是一直连不上的 Action Server！)
+    arm_controller_spawner = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['arm_controller', '--controller-manager', '/controller_manager'],
+    )
+
     expression_node = Node(
         package='robot_expression',
         executable='expression_node',
@@ -89,6 +122,10 @@ def generate_launch_description():
         # 1. MoveIt 核心动力学栈
         # moveit_demo,
         # servo_node,
+        rsp_node,
+		ros2_control_node,
+        joint_state_broadcaster_spawner,
+        arm_controller_spawner,
 
         # 2. 【眼】摄像头节点
         Node(
@@ -108,7 +145,7 @@ def generate_launch_description():
             package='xvf3800_ros2',
             executable='xvf_control_node',
             name='xvf_spatial_node',
-            parameters=[{'vad_threshold': 500000.0}]
+            parameters=[{'vad_threshold': 200000.0}]
         ),
 
         # 4. 【听】音频流节点
