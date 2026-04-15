@@ -134,11 +134,34 @@ private:
                 float azimuths[4];
                 std::memcpy(azimuths, doa_data.data(), 16);
 
-                float deg = azimuths[3] * (180.0f / 3.14159265f);
-                if (deg < 0) deg += 360.0f;
+		// 获取最新计算的角度，并规范化到 0~360
+                float current_deg = azimuths[3] * (180.0f / 3.14159265f);
+                if (current_deg < 0) current_deg += 360.0f;
+		if (current_deg == 0.0f && smoothed_angle_ != -1.0f) {
+                    current_deg = smoothed_angle_;
+                }
+
+		if (smoothed_angle_ < 0) {
+                    smoothed_angle_ = current_deg; // 第一次直接赋值
+                } else {
+                    // 处理 359度 和 1度 这种越过 0度 边界的跳变
+                    float diff = current_deg - smoothed_angle_;
+                    if (diff > 180.0f) {
+                        current_deg -= 360.0f; // 比如当前是359，上一次是1，把当前当成-1来算
+                    } else if (diff < -180.0f) {
+                        current_deg += 360.0f; // 比如当前是1，上一次是359，把当前当成361来算
+                    }
+
+                    // EMA 滤波公式
+                    smoothed_angle_ = (FILTER_ALPHA * current_deg) + ((1.0f - FILTER_ALPHA) * smoothed_angle_);
+
+                    // 算完后再规范化回 0~360
+                    if (smoothed_angle_ < 0) smoothed_angle_ += 360.0f;
+                    if (smoothed_angle_ >= 360.0f) smoothed_angle_ -= 360.0f;
+                }
 
                 auto doa_msg = std_msgs::msg::Float32();
-                doa_msg.data = deg;
+                doa_msg.data = smoothed_angle_;
                 pub_doa_->publish(doa_msg);
 
             } else {
@@ -166,6 +189,8 @@ private:
     bool is_currently_speaking_ = false; // 当前记录的说话状态
     int silence_counter_ = 0;            // 静音计数器
     const int SILENCE_TIMEOUT = 10;      // 10 * 100ms = 1秒的防抖挂起时间
+    float smoothed_angle_ = -1.0f;       // 记录平滑后的角度，-1表示未初始化
+    const float FILTER_ALPHA = 0.2f;
 };
 
 int main(int argc, char** argv) {
