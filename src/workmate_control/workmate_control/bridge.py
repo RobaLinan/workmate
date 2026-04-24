@@ -1,7 +1,9 @@
+#!/usr/bin/python3
 import rclpy
 from rclpy.node import Node
 from control_msgs.msg import JointTrajectoryControllerState
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Float32
 from rclpy.qos import qos_profile_sensor_data
 
 class MicroRosBridge(Node):
@@ -17,11 +19,46 @@ class MicroRosBridge(Node):
             JointState, '/esp_joint_states', self.esp_state_cb, qos_profile_sensor_data)
         self.state_pub = self.create_publisher(JointState, '/joint_states', 10)
 
+        # 单独订阅4个轴位置，在bridge里转发
+        self.cmd_buffer = [0.0, 1.5, -1.2, 0.5] # 初始台地
+        self.move_time = 3000.0
+        self.joint1_sub = self.create_subscription(Float32, '/cmd/joint1', self.joint1_cb, 10)
+        self.joint2_sub = self.create_subscription(Float32, '/cmd/joint2', self.joint2_cb, 10)
+        self.joint3_sub = self.create_subscription(Float32, '/cmd/joint3', self.joint3_cb, 10)
+        self.joint4_sub = self.create_subscription(Float32, '/cmd/joint4', self.joint4_cb, 10)
+
         # 状态记忆变量
         self.real_hardware_positions = None
         self.last_sent_positions = None
 
-        self.get_logger().info("Micro-ROS 桥梁已上线！工业级丝滑透传与防抽搐已激活！")
+        self.get_logger().info("Micro-ROS 桥梁已上线！")
+
+    def joint1_cb(self, msg):
+        self.cmd_buffer[0] = msg.data
+        self.send_to_hardware(self.move_time)
+
+    def joint2_cb(self, msg):
+        self.cmd_buffer[1] = msg.data
+        self.send_to_hardware(1000.0)
+
+    def joint3_cb(self, msg):
+        self.cmd_buffer[2] = msg.data
+        self.send_to_hardware(1000.0)
+
+    def joint4_cb(self, msg):
+        self.cmd_buffer[3] = msg.data
+        self.send_to_hardware(1000.0)
+
+    def send_to_hardware(self, time):
+        # 统一打包成 JointState 发给 ESP32
+        msg = JointState()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        positions = list(self.cmd_buffer)
+        positions[2] = -positions[2]
+        positions[3] = -positions[3]
+        msg.position = positions
+        msg.velocity = [time, 0.0, 0.0, 0.0]
+        self.pub.publish(msg)
 
     def state_cb(self, msg):
         # 👑 终极防御 1：如果 MoveIt 发来空数据，直接丢弃，防止崩溃
@@ -94,6 +131,7 @@ class MicroRosBridge(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = MicroRosBridge()
+    node.send_to_hardware(3000.0) # 初始位置
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

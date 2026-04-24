@@ -123,9 +123,9 @@ def generate_launch_description():
         # moveit_demo,
         # servo_node,
         rsp_node,
-		ros2_control_node,
-        joint_state_broadcaster_spawner,
-        arm_controller_spawner,
+		#ros2_control_node,
+        #joint_state_broadcaster_spawner,
+        #arm_controller_spawner,
 
         # 2. 【眼】摄像头节点
         Node(
@@ -163,5 +163,13 @@ def generate_launch_description():
         ),
 
         # 6. 脸
-        expression_node
+        expression_node,
+
+        #7. 高度控制
+        Node(
+            package='workmate_control',
+            executable='height_ctrl',
+            name='arm_height_ctrl',
+            output = 'screen',
+        ),
     ])

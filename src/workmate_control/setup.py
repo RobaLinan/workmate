@@ -26,6 +26,7 @@ setup(
         'console_scripts': [
             'audio_stream = workmate_control.audio_pub:main',
             'robot_bridge = workmate_control.bridge:main', # 如果 bridge.py 里有 main 函数
+            'height_ctrl = workmate_control.height:main', # 如果有 main 函数
             ],
         },
     )
