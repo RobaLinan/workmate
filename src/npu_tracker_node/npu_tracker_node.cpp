@@ -27,19 +27,27 @@ public:
     NpuTrackerNode() : Node("npu_tracker_node")
     {
         // 1. 初始化发布者
+		
+        pub_movetime_ = this->create_publisher<std_msgs::msg::Float32>("/cmd/movetime", 10);
         pub_yaw_ = this->create_publisher<std_msgs::msg::Float32>("/cmd/joint1", 10);
         pub_alt_ = this->create_publisher<std_msgs::msg::Float32>("/target_altitude", 10);
 
         // 2. 初始化订阅者 (订阅你的 USB 摄像头节点)
         sub_image_ = this->create_subscription<sensor_msgs::msg::Image>(
-            "/image_raw", 10, 
+            "/image_raw", rclcpp::SensorDataQoS(), 
             std::bind(&NpuTrackerNode::image_callback, this, std::placeholders::_1));
 
-		this->declare_parameter<double>("Kp_yaw", 0.0008);
-        this->declare_parameter<double>("Kp_alt", 0.0001);
+		this->declare_parameter<double>("Kp_yaw", 0.004);
+        this->declare_parameter<double>("Kp_alt", 0.0005);
+		//this->declare_parameter<double>("Kd_yaw", 0.00005);
+        //this->declare_parameter<double>("Kd_alt", 0.00001);
+        this->declare_parameter<double>("Move_time", 30.0);
 
         Kp_yaw_ = this->get_parameter("Kp_yaw").as_double();
         Kp_alt_ = this->get_parameter("Kp_alt").as_double();
+		//Kd_yaw_ = this->get_parameter("Kd_yaw").as_double();
+        //Kd_alt_ = this->get_parameter("Kd_alt").as_double();
+        Move_time_ = this->get_parameter("Move_time").as_double();
 
         // 注册参数变动监听器
         param_callback_handle_ = this->add_on_set_parameters_callback(
@@ -85,9 +93,24 @@ public:
     }
 
 private:
-    void image_callback(const sensor_msgs::msg::Image::SharedPtr msg)
+	void image_callback(const sensor_msgs::msg::Image::SharedPtr msg)
     {
-        // --- 1. 获取图像并转换为 OpenCV 格式 (BGR) ---
+        auto now = this->now();
+
+        // 1. 限制处理频率 (保护 NPU，时间没到直接丢弃历史排队图像)
+        // if ((now - last_cmd_time_).nanoseconds() < Move_time_ * 1000000) {
+        if ((now - last_cmd_time_).nanoseconds() < 1000 * 1000000) {
+            return;
+        }
+
+        // 2. 计算真实的两帧处理时间差 (dt)
+        double dt = (now - last_cmd_time_).seconds();
+        if (dt <= 0.0) dt = 0.001; // 防止除以 0 的极小概率事件
+
+        // 🌟 无论是否在死区，无论是否找到人，只要处理了这帧图像，就必须更新时间戳！
+        last_cmd_time_ = now;
+
+        // --- 3. 获取图像并转换为 OpenCV 格式 (BGR) ---
         cv_bridge::CvImagePtr cv_ptr;
         try {
             cv_ptr = cv_bridge::toCvCopy(msg, sensor_msgs::image_encodings::BGR8);
@@ -97,18 +120,17 @@ private:
         }
 
         cv::Mat img_640x480 = cv_ptr->image;
-		cv::flip(img_640x480, img_640x480, 0);
-		cv::Mat img_480x480;
+        cv::flip(img_640x480, img_640x480, 0);
+        cv::Mat img_480x480;
 
-        // --- 2. 图像预处理 (BGR -> RGB, 640x480 -> 640x640) ---
+        // --- 4. 图像预处理 (BGR -> RGB, 640x480 -> 640x640) ---
         cv::Mat rgb_img, resized_img;
         cv::cvtColor(img_640x480, rgb_img, cv::COLOR_BGR2RGB);
         cv::resize(rgb_img, resized_img, cv::Size(model_width_, model_height_));
 
-        // 拷贝给 NPU 内存
         memcpy(dst_image_.virt_addr, resized_img.data, dst_image_.size);
 
-        // --- 3. NPU 零拷贝推理 ---
+        // --- 5. NPU 零拷贝推理 ---
         object_detect_result_list od_results;
         int ret = inference_yolov5_model(&rknn_app_ctx_, &dst_image_, &od_results);
         if (ret != 0) {
@@ -116,78 +138,115 @@ private:
             return;
         }
 
-        // --- 4. 坐标映射与追踪逻辑 ---
+        // --- 6. 坐标映射与追踪逻辑 ---
         int target_cx = -1;
         int target_cy = -1;
-        
-        // 缩放比例 (640x480 画面 / 640x640 模型)
+
         float scale_w = 640.0f / model_width_;
         float scale_h = 480.0f / model_height_;
 
+        int max_area = 0;
+        int best_x1 = 0, best_y1 = 0, best_x2 = 0, best_y2 = 0;
+
         for (int i = 0; i < od_results.count; i++) {
             object_detect_result *det_result = &(od_results.results[i]);
-            
-            // cls_id == 0 代表 "person"
-            // cls_id == 41 代表 "cup"
-            if (det_result->cls_id == 41) {
+
+            if (det_result->cls_id == 0) { // Person
                 int x1 = (int)(det_result->box.left * scale_w);
                 int y1 = (int)(det_result->box.top * scale_h);
                 int x2 = (int)(det_result->box.right * scale_w);
                 int y2 = (int)(det_result->box.bottom * scale_h);
 
-                target_cx = (x1 + x2) / 2;
-                target_cy = (y1 + y2) / 2;
+                int area = (x2 - x1) * (y2 - y1);
 
-                // 可视化画框
-                cv::rectangle(img_640x480, cv::Point(x1, y1), cv::Point(x2, y2), cv::Scalar(0, 255, 0), 2);
-                cv::circle(img_640x480, cv::Point(target_cx, target_cy), 5, cv::Scalar(0, 0, 255), -1);
-                break; // 只看第一个人
+                if (area > max_area) {
+                    max_area = area;
+                    best_x1 = x1;
+                    best_y1 = y1;
+                    best_x2 = x2;
+                    best_y2 = y2;
+
+                    target_cx = (x1 + x2) / 2;
+					target_cy = y1 + (int)((y2 - y1) * 0.30);
+                }
             }
         }
+		if (target_cx != -1) {
+            cv::rectangle(img_640x480, cv::Point(best_x1, best_y1), cv::Point(best_x2, best_y2), cv::Scalar(0, 255, 0), 2);
+            cv::circle(img_640x480, cv::Point(target_cx, target_cy), 5, cv::Scalar(0, 0, 255), -1);
+        } else {
+            // 🌟 没找到人时，打断 D 项计算的链条
+            is_tracking_ = false;
+            goto SHOW_IMAGE;
+        }
 
-        // --- 5. 闭环控制 (发给 /cmd/joint1 和 /target_altitude) ---
-        auto now = this->now();
-        // 限制发送频率：至少间隔 1000ms 发送一次 (1Hz 控制)
-        if (target_cx != -1 && (now - last_cmd_time_).seconds() > 2) {
-            
-            // 画面 640x480 的中心点是 (320, 240)
+        // --- 7. 闭环控制 ---
+        {
             double error_x = target_cx - 320.0;
-            double error_y = 240.0 - target_cy; 
+            double error_y = 240.0 - target_cy;
 
-            // 死区过滤：偏离中心大于 30 像素才动作
-            if (abs(error_x) > 30 || abs(error_y) > 30) {
-                
-                // 累加误差
-                current_yaw_ += error_x * Kp_yaw_;  // 方向不对就改正负号
-                current_alt_ += error_y * Kp_alt_;  // 方向不对就改正负号
+            double d_error_x = 0.0;
+            double d_error_y = 0.0;
 
-                // 极限保护
-                current_yaw_ = std::max(std::min(current_yaw_, 1.57), -1.57);
-                current_alt_ = std::max(std::min(current_alt_, 0.19), 0.0);
+			/*
+            // 🌟 只有连续两帧都看到目标，才计算微分（防止第一帧或刚出死区时的闪现爆炸）
+            if (is_tracking_) {
+                d_error_x = (error_x - last_error_x_) / dt;
+                d_error_y = (error_y - last_error_y_) / dt;
+            }
 
-                // 发送偏航指令
+            // 🌟 核心修复：无论是否在死区，永远记录真实的上一帧误差！
+            last_error_x_ = error_x;
+            last_error_y_ = error_y;
+			*/
+
+            is_tracking_ = true;
+
+            // 🌟 死区解耦：分别判断 Yaw 和 Alt 是否越界，不再一刀切
+            bool move_yaw = abs(error_x) > 30;
+            bool move_alt = abs(error_y) > 10;
+
+            if (move_yaw || move_alt) {
+
+                if (move_yaw) {
+                    double delta_yaw = (error_x * Kp_yaw_) + (d_error_x * Kd_yaw_);
+                    current_yaw_ += delta_yaw;
+                    current_yaw_ = std::max(std::min(current_yaw_, 1.57), -1.57);
+                }
+
+                if (move_alt) {
+                    double delta_alt = (error_y * Kp_alt_) + (d_error_y * Kd_alt_);
+                    current_alt_ += delta_alt;
+					//current_alt_ -= 0.03;
+                    current_alt_ = std::max(std::min(current_alt_, 0.19), 0.0);
+                }
+
+                std_msgs::msg::Float32 move_time;
+                move_time.data = Move_time_;
+                pub_movetime_->publish(move_time);
+
                 std_msgs::msg::Float32 yaw_msg;
                 yaw_msg.data = current_yaw_;
                 pub_yaw_->publish(yaw_msg);
 
-                // 发送高度指令
                 std_msgs::msg::Float32 alt_msg;
                 alt_msg.data = current_alt_;
                 pub_alt_->publish(alt_msg);
-
-                last_cmd_time_ = now;
-                // RCLCPP_INFO(this->get_logger(), "Yaw: %.2f, Alt: %.3f", current_yaw_, current_alt_);
             }
         }
 
-        // 显示画面
-		cv::resize(img_640x480, img_480x480, cv::Size(480, 480));
+
+SHOW_IMAGE:
+        // 显示画面：现在变量作用域正确了，随时可以解除注释
+        cv::resize(img_640x480, img_480x480, cv::Size(480, 480));
         cv::imshow("NPU Vision Tracker", img_480x480);
         cv::waitKey(1);
+        return;
     }
 
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr pub_yaw_;
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr pub_alt_;
+    rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr pub_movetime_;
     rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sub_image_;
 
     rknn_app_context_t rknn_app_ctx_;
@@ -201,6 +260,15 @@ private:
 
 	double Kp_yaw_;
     double Kp_alt_;
+	double Move_time_;
+	double Kd_yaw_;
+    double Kd_alt_;
+
+    // 用于记录上一次的误差，计算微分 (D项)
+    double last_error_x_ = 0.0;
+    double last_error_y_ = 0.0;
+
+	bool is_tracking_ = false;
     rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_callback_handle_;
 
     // 👑 新增：动态参数监听回调函数
@@ -217,8 +285,19 @@ private:
             } else if (param.get_name() == "Kp_alt") {
                 Kp_alt_ = param.as_double();
                 RCLCPP_INFO(this->get_logger(), "✅ Kp_alt 实时更新为: %.6f", Kp_alt_);
+            } else if (param.get_name() == "Move_time") {
+                Move_time_ = param.as_double();
+                RCLCPP_INFO(this->get_logger(), "✅ Move_time 实时更新为: %.6f", Move_time_);
+			/*
+			} else if (param.get_name() == "Kd_yaw") {
+                Kd_yaw_ = param.as_double();
+                RCLCPP_INFO(this->get_logger(), "✅ Kd_yaw 实时更新为: %.6f", Kd_yaw_);
+            } else if (param.get_name() == "Kd_alt") {
+                Kd_alt_ = param.as_double();
+                RCLCPP_INFO(this->get_logger(), "✅ Kd_alt 实时更新为: %.6f", Kd_alt_);
+			*/
             }
-        }
+		}
         return result;
     }
 };
