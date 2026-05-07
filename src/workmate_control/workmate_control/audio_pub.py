@@ -3,6 +3,7 @@ from rclpy.node import Node
 import pyaudio
 import numpy as np
 import threading
+import time
 
 # 换回 ROS 自带的原生消息类型，告别依赖地狱
 from std_msgs.msg import Int16MultiArray
@@ -19,10 +20,18 @@ class XVF3800AudioNode(Node):
         self.RATE = 16000     
         
         self.p = pyaudio.PyAudio()
-        self.DEVICE_INDEX = self.find_xvf3800_device()
-        if self.DEVICE_INDEX is None:
-            self.get_logger().error("未在系统中找到 XVF3800 设备，请检查 USB 连接！")
-            return
+        self.DEVICE_INDEX = None
+        retry_count = 0
+        while self.DEVICE_INDEX is None and rclpy.ok():
+            self.DEVICE_INDEX = self.find_xvf3800_device()
+            if self.DEVICE_INDEX is None:
+                retry_count += 1
+                self.get_logger().warn(f"未找到 XVF3800，系统可能还在启动中... 第 {retry_count} 次重试 (5秒后)")
+                time.sleep(5.0)
+
+                # 需要重新实例化 PyAudio 才能刷新设备列表
+                self.p.terminate()
+                self.p = pyaudio.PyAudio()
         
         try:
             self.stream = self.p.open(
@@ -60,6 +69,7 @@ class XVF3800AudioNode(Node):
         """完全独立的线程，紧跟硬件的节奏，不受 ROS 定时器干扰"""
         while rclpy.ok() and self.is_running:
             try:
+                # print("尝试读取音频...")
                 # 阻塞读取音频，现在不用怕阻塞了
                 data = self.stream.read(self.CHUNK, exception_on_overflow=False)
                 

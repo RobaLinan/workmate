@@ -53,9 +53,10 @@ private:
         if (libusb_kernel_driver_active(dev_handle_, 3) == 1) libusb_detach_kernel_driver(dev_handle_, 3);
         libusb_claim_interface(dev_handle_, 3);
         
+		write_cmd(35, 19, {6, 3});
         set_led_color(0x0000FF); // 初始蓝光
         set_led_effect(1); 
-	set_led_speed(1);
+		set_led_speed(1);
     }
 
     void write_cmd(uint16_t resid, uint16_t cmdid, const std::vector<uint8_t>& payload) {
@@ -113,11 +114,6 @@ private:
             // 判断这一瞬间是否大于阈值
             bool speaking_instant = (max_e > this->get_parameter("vad_threshold").as_double());
 
-            // 发布 VAD 原始状态给 ROS
-            auto vad_msg = std_msgs::msg::Bool();
-            vad_msg.data = speaking_instant;
-            pub_vad_->publish(vad_msg);
-
             if (speaking_instant) {
                 // 只要一有声音，立刻重置静音计数器
                 silence_counter_ = 0;
@@ -134,46 +130,52 @@ private:
                 float azimuths[4];
                 std::memcpy(azimuths, doa_data.data(), 16);
 
-		// 获取最新计算的角度，并规范化到 0~360
-                float current_deg = azimuths[3] * (180.0f / 3.14159265f);
-                if (current_deg < 0) current_deg += 360.0f;
-		if (current_deg == 0.0f && smoothed_angle_ != -1.0f) {
-                    current_deg = smoothed_angle_;
-                }
+				// 获取最新计算的角度，并规范化到 0~360
+				float current_deg = azimuths[3] * (180.0f / 3.14159265f);
+				if (current_deg < 0) current_deg += 360.0f;
+				if (current_deg == 0.0f && smoothed_angle_ != -1.0f) {
+					current_deg = smoothed_angle_;
+				}
 
-		if (smoothed_angle_ < 0) {
-                    smoothed_angle_ = current_deg; // 第一次直接赋值
-                } else {
-                    // 处理 359度 和 1度 这种越过 0度 边界的跳变
-                    float diff = current_deg - smoothed_angle_;
-                    if (diff > 180.0f) {
-                        current_deg -= 360.0f; // 比如当前是359，上一次是1，把当前当成-1来算
-                    } else if (diff < -180.0f) {
-                        current_deg += 360.0f; // 比如当前是1，上一次是359，把当前当成361来算
-                    }
+				if (smoothed_angle_ < 0) {
+					smoothed_angle_ = current_deg; // 第一次直接赋值
+				} else {
+					// 处理 359度 和 1度 这种越过 0度 边界的跳变
+					float diff = current_deg - smoothed_angle_;
+					if (diff > 180.0f) {
+						current_deg -= 360.0f; // 比如当前是359，上一次是1，把当前当成-1来算
+					} else if (diff < -180.0f) {
+						current_deg += 360.0f; // 比如当前是1，上一次是359，把当前当成361来算
+					}
 
-                    // EMA 滤波公式
-                    smoothed_angle_ = (FILTER_ALPHA * current_deg) + ((1.0f - FILTER_ALPHA) * smoothed_angle_);
+					// EMA 滤波公式
+					smoothed_angle_ = (FILTER_ALPHA * current_deg) + ((1.0f - FILTER_ALPHA) * smoothed_angle_);
 
-                    // 算完后再规范化回 0~360
-                    if (smoothed_angle_ < 0) smoothed_angle_ += 360.0f;
-                    if (smoothed_angle_ >= 360.0f) smoothed_angle_ -= 360.0f;
-                }
+					// 算完后再规范化回 0~360
+					if (smoothed_angle_ < 0) smoothed_angle_ += 360.0f;
+					if (smoothed_angle_ >= 360.0f) smoothed_angle_ -= 360.0f;
+				}
 
-                auto doa_msg = std_msgs::msg::Float32();
-                doa_msg.data = smoothed_angle_;
-                pub_doa_->publish(doa_msg);
+				auto doa_msg = std_msgs::msg::Float32();
+				doa_msg.data = smoothed_angle_;
+				pub_doa_->publish(doa_msg);
 
-            } else {
-                // 这一瞬间没声音，累加静音计数器
-                silence_counter_++;
+			} else {
+				// 这一瞬间没声音，累加静音计数器
+				silence_counter_++;
 
-                // 【防抖逻辑】只有当连续 1 秒 (SILENCE_TIMEOUT) 都没声音，且当前灯还是绿色时
-                if (silence_counter_ >= SILENCE_TIMEOUT && is_currently_speaking_) {
-                    set_led_color(0x0000FF); // 切回待机蓝光
-                    is_currently_speaking_ = false;
-                }
-            }
+				// 【防抖逻辑】只有当连续 1 秒 (SILENCE_TIMEOUT) 都没声音，且当前灯还是绿色时
+				if (silence_counter_ >= SILENCE_TIMEOUT && is_currently_speaking_) {
+					set_led_color(0x0000FF); // 切回待机蓝光
+					is_currently_speaking_ = false;
+				}
+			}
+
+            // 发布 VAD 原始状态给 ROS
+            auto vad_msg = std_msgs::msg::Bool();
+            vad_msg.data = is_currently_speaking_;
+            pub_vad_->publish(vad_msg);
+
         } catch (...) {
             RCLCPP_WARN(this->get_logger(), "硬件通信抖动...");
         }

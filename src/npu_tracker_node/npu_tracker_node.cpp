@@ -11,6 +11,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "std_msgs/msg/float32.hpp"
+#include "std_msgs/msg/bool.hpp"
 #include "cv_bridge/cv_bridge.h"
 #include <ament_index_cpp/get_package_share_directory.hpp>
 
@@ -36,6 +37,12 @@ public:
         sub_image_ = this->create_subscription<sensor_msgs::msg::Image>(
             "/image_raw", rclcpp::SensorDataQoS(), 
             std::bind(&NpuTrackerNode::image_callback, this, std::placeholders::_1));
+
+		sub_start_track_ = this->create_subscription<std_msgs::msg::Bool>(
+				"/robot/is_tracking_person",
+				10,
+				std::bind(&NpuTrackerNode::cmd_callback, this, std::placeholders::_1)
+				);
 
 		this->declare_parameter<double>("Kp_yaw", 0.004);
         this->declare_parameter<double>("Kp_alt", 0.0005);
@@ -93,8 +100,26 @@ public:
     }
 
 private:
+	void cmd_callback(const std_msgs::msg::Bool::SharedPtr msg)
+	{
+		start_tracking_ = msg->data;
+		if (!start_tracking_)
+		{
+			std_msgs::msg::Float32 yaw_msg;
+			yaw_msg.data = 0.0;
+			pub_yaw_->publish(yaw_msg);
+
+			std_msgs::msg::Float32 alt_msg;
+			alt_msg.data = 0.0;
+			pub_alt_->publish(alt_msg);
+		}
+	}
+
 	void image_callback(const sensor_msgs::msg::Image::SharedPtr msg)
     {
+		if (!start_tracking_)
+			return;
+
         auto now = this->now();
 
         // 1. 限制处理频率 (保护 NPU，时间没到直接丢弃历史排队图像)
@@ -237,10 +262,12 @@ private:
 
 
 SHOW_IMAGE:
+		/*
         // 显示画面：现在变量作用域正确了，随时可以解除注释
         cv::resize(img_640x480, img_480x480, cv::Size(480, 480));
         cv::imshow("NPU Vision Tracker", img_480x480);
         cv::waitKey(1);
+		*/
         return;
     }
 
@@ -248,6 +275,10 @@ SHOW_IMAGE:
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr pub_alt_;
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr pub_movetime_;
     rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sub_image_;
+	rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_start_track_;
+
+	//开始跟踪开关
+	bool start_tracking_ = false;
 
     rknn_app_context_t rknn_app_ctx_;
     image_buffer_t dst_image_;

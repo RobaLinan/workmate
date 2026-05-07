@@ -145,7 +145,7 @@ def generate_launch_description():
             package='xvf3800_ros2',
             executable='xvf_control_node',
             name='xvf_spatial_node',
-            parameters=[{'vad_threshold': 1000000.0}]
+            parameters=[{'vad_threshold': 500000.0}]
         ),
 
         # 4. 【听】音频流节点
@@ -170,6 +170,38 @@ def generate_launch_description():
             package='workmate_control',
             executable='height_ctrl',
             name='arm_height_ctrl',
+            output = 'screen',
+        ),
+
+        #8. 唤醒词
+        Node(
+            package='workmate_control',
+            executable='wakeword_node',
+            name='wakeword_node',
+            output = 'screen',
+        ),
+
+        # 9. 自动跟随
+        Node(
+            package='npu_tracker_node',
+            executable='npu_tracker_node',
+            name='npu_tracker_node',
+            output = 'screen',
+        ),
+
+        #10. 语音管道
+        Node(
+            package='workmate_control',
+            executable='command_record_node',
+            name='command_record_node',
+            output = 'screen',
+        ),
+
+        #11. 语音识别
+        Node(
+            package='workmate_control',
+            executable='asr_node',
+            name='asr_node',
             output = 'screen',
         ),
     ])
