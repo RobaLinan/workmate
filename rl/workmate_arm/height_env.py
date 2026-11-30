@@ -18,8 +18,8 @@ class WorkmateHeightEnvCfg(WorkmateReachEnvCfg):
     hold_dist = 0.01
     rew_hold = 0.5
     rew_success = 0.0
-    rew_action_rate = -0.1
-    rew_joint_vel = -0.002
+    rew_action_rate = -0.5
+    rew_joint_vel = -0.01
     joint_action_limit = (0.3, 1.5, 1.5, 1.5)
 
 

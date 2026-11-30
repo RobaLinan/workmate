@@ -22,6 +22,7 @@ parser.add_argument("--task", type=str, default="reach", choices=["reach", "heig
 parser.add_argument("--checkpoint", type=str, required=True)
 parser.add_argument("--num_envs", type=int, default=128)
 parser.add_argument("--steps", type=int, default=100)
+parser.add_argument("--settle_steps", type=int, default=0, help="从第 N 步起统计稳态指标")
 parser.add_argument("--seed", type=int, default=7)
 parser.add_argument("--video", type=str, default=None, help="mp4 输出路径；不传就不录")
 AppLauncher.add_app_launcher_args(parser)
@@ -108,8 +109,9 @@ def main() -> None:
     rew_sum = pitch_sum = pitch_max = 0.0
     succ_pitch_sum = succ_pitch_max = 0.0
     zerr_sum = intol_sum = 0.0
+    zerr_ss = intol_ss = ss_count = 0
     with torch.inference_mode():
-        for _ in range(args_cli.steps):
+        for step_i in range(args_cli.steps):
             q_before = robot.data.joint_pos.clone()
             actions = policy(obs)
             obs, rew, dones, _ = env.step(actions)
@@ -124,6 +126,10 @@ def main() -> None:
             dz = (ee[:, 2] - raw_env._target_pos[:, 2]).abs()
             zerr_sum += float(dz.mean())
             intol_sum += float((dz < getattr(env_cfg, "hold_dist", 0.01)).float().mean())
+            if step_i >= args_cli.settle_steps:
+                zerr_ss += float(dz.mean())
+                intol_ss += float((dz < getattr(env_cfg, "hold_dist", 0.01)).float().mean())
+                ss_count += 1
             q = robot.data.joint_pos
             pitch = (q[:, 1] + q[:, 2] + q[:, 3]).abs()
             pitch_sum += float(pitch.mean())
@@ -139,6 +145,11 @@ def main() -> None:
     print(f"[eval] mean reward/step = {rew_sum / args_cli.steps:.3f}")
     if args_cli.task == "height":
         print(f"[eval] mean |z-h| = {zerr_sum / args_cli.steps:.4f} m, in-tolerance fraction = {intol_sum / args_cli.steps:.1%}")
+        if ss_count:
+            print(
+                f"[eval] 稳态（step>={args_cli.settle_steps}）: mean |z-h| = {zerr_ss / ss_count:.4f} m, "
+                f"in-tolerance = {intol_ss / ss_count:.1%}"
+            )
     if successes:
         print(f"[eval] 成功时 |head_pitch| mean = {succ_pitch_sum / successes:.3f} rad, max = {succ_pitch_max:.3f} rad")
 
