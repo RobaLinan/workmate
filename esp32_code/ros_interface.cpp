@@ -25,11 +25,21 @@ rcl_timer_t timer;
 bool create_entities() {
     allocator = rcl_get_default_allocator();
 
-    // 1. 初始化 Support
-    rcl_ret_t rc = rclc_support_init(&support, 0, NULL, &allocator);
-    if (rc != RCL_RET_OK) {
-        return false;
-    }
+    // 1. 【核心魔法】手动初始化 Init Options 以支持 Domain ID
+    rcl_init_options_t init_options = rcl_get_zero_initialized_init_options();
+    
+    // 必须先 init 结构体
+    rcl_ret_t rc = rcl_init_options_init(&init_options, allocator);
+    if (rc != RCL_RET_OK) return false;
+
+    // 👑 设置 Domain ID 为 42 (确保与上位机 export ROS_DOMAIN_ID=42 一致)
+    // 如果不需要指定 ID，这行可以注释掉，但手动流程最稳
+    rc = rcl_init_options_set_domain_id(&init_options, 42);
+    if (rc != RCL_RET_OK) return false;
+
+    // 2. 使用 options 初始化 Support (解决 ID 和 Localhost Only 生效问题)
+    rc = rclc_support_init_with_options(&support, 0, NULL, &init_options, &allocator);
+    if (rc != RCL_RET_OK) return false;
 
     // 2. 创建节点
     rc = rclc_node_init_default(&node, "esp32_servo_controller", "", &support);
@@ -102,6 +112,9 @@ bool create_entities() {
     joint_commands_msg.position.size = 4;
     joint_commands_msg.position.capacity = 4;
     joint_commands_msg.position.data = (double*)malloc(4 * sizeof(double));
+    joint_commands_msg.velocity.size = 4;
+    joint_commands_msg.velocity.capacity = 4;
+    joint_commands_msg.velocity.data = (double*)malloc(4 * sizeof(double));
     
     // 设置关节命令消息的关节名称
     for (int i = 0; i < 4; i++) {
@@ -114,6 +127,7 @@ bool create_entities() {
         
         // 初始化位置为0
         joint_commands_msg.position.data[i] = 0.0;
+        joint_commands_msg.velocity.data[i] = 0.0;
     }
 
     return true;
@@ -174,29 +188,28 @@ void joint_commands_callback(const void * msgin) {
         return;
     }
     
+    // 👑 核心魔法：提取运动时间！我们借用 velocity[0] 来传递时间(毫秒)
+    // 如果上位机没发 velocity (值为0)，我们就给个默认的平滑时间
+    // 这种情况大多数是ros2_control和moveit2启动了，平滑时间不能给太长
+    int move_time = 45; 
+    if (msg->velocity.size > 0 && msg->velocity.data[0] > 0) {
+        move_time = (int)msg->velocity.data[0];
+    }
+    
+    // 限制一下最大最小时间，保护电机
+    if (move_time < 40) move_time = 40;
+    if (move_time > 10000) move_time = 10000;
+
     // 使用互斥锁保护共享数据
     if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-        // 更新目标关节位置
+        float angles[4];
         for (int i = 0; i < 4; i++) {
             robotData.target_joint_positions[i] = msg->position.data[i];
+            angles[i] = msg->position.data[i];
         }
         xSemaphoreGive(dataMutex);
         
-        // 设置舵机角度
-        float angles[4];
-        for (int i = 0; i < 4; i++) {
-            angles[i] = msg->position.data[i];
-        }
-
-        // ROS 下发的 move_time 单位是毫秒（bridge 写入 velocity[0]），
-        // 换算为总线协议的时间单位后下发
-        int move_units = BUS_SERVO_MOVE_TIME_MS;
-        if (msg->velocity.size > 0) {
-            float ms = (float)msg->velocity.data[0];
-            move_units = (int)(ms / BUS_SERVO_TIME_UNIT_MS + 0.5f);
-            if (move_units < 1) move_units = 1;
-            if (move_units > 30000) move_units = 30000;
-        }
-        busServoDriver.setAllServoAngles(angles, move_units);
+        // 👑 降维打击：不切片，直接把 [目标角度] 和 [运动时间] 扔给底层硬件插补！
+        busServoDriver.setAllServoAngles(angles, move_time);
     }
 }

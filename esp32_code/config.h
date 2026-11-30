@@ -50,7 +50,6 @@ extern const float ROS_ANGLE_RANGE;       // ROS角度范围 (2π弧度)
 
 // 控制参数
 extern const int BUS_SERVO_MOVE_TIME_MS;  // 默认转动时间 (ms)
-extern const float BUS_SERVO_TIME_UNIT_MS; // 总线协议时间参数单位 (ms/单位)，需实测校准
 extern const int BUS_SERVO_READ_TIMEOUT_MS; // 读取超时时间 (ms)
 extern const int BUS_SERVO_RETRY_COUNT;   // 重试次数
 

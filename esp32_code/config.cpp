@@ -33,9 +33,6 @@ const float ROS_ANGLE_MAX = PI;                 // ROS最大角度 (π弧度)
 const float ROS_ANGLE_RANGE = 2.0f * PI;        // ROS角度范围 (2π弧度)
 
 // 控制参数
-const int BUS_SERVO_MOVE_TIME_MS = 35;         // 默认转动时间 (ms)
-// 总线协议时间参数的单位：单位值 x unit = 毫秒。幻尔总线舵机常见 20ms/单位；
-// 实机动作明显过慢或过快时，按比例修改此值即可。
-const float BUS_SERVO_TIME_UNIT_MS = 20.0f;
+const int BUS_SERVO_MOVE_TIME_MS = 40;         // 默认转动时间 (ms)
 const int BUS_SERVO_READ_TIMEOUT_MS = 100;      // 读取超时时间 (ms)
 const int BUS_SERVO_RETRY_COUNT = 3;            // 重试次数

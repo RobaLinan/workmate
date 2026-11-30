@@ -183,9 +183,20 @@ private:
      */
     int getServoIndex(int servo_id) const;
     
+    /**
+     * @brief 释放所有舵机扭矩 (掉电/拖动示教)
+     */
+    void unloadAllServos();
+    
+    /**
+     * @brief 恢复所有舵机扭矩
+     */
+    void loadAllServos();
+    
 private:
     HardwareSerial* serial_;            // 串口对象
     ServoStatus servo_status_[4];       // 4个舵机状态
+    unsigned long last_cmd_time_ = 0;
     char error_string_[128];            // 错误信息
     bool initialized_;                  // 是否已初始化
     unsigned long last_update_time_;    // 最后更新时间

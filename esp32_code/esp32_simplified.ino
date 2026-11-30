@@ -26,7 +26,7 @@
 #include "config.h"
 #include "robot_data.h"
 #include "ros_interface.h"
-#include "led_status.h"
+//#include "led_status.h"
 #include "servo_driver.h"
 
 // 软件看门狗时间戳
@@ -80,7 +80,7 @@ void setup() {
   }
 
   // 5. LED 初始化
-  initLED();
+  //initLED();
 
   // 初始化状态
   uros_state = WAITING_AGENT;
@@ -94,7 +94,7 @@ void loop() {
   ArduinoOTA.handle();
 
   // ===== 2. 更新 LED 状态 =====
-  update_led_status(uros_state);
+  //update_led_status(uros_state);
 
   // ===== 3. 软件看门狗 =====
   // 如果3秒内没有喂狗，说明状态机卡死，自动重启
@@ -105,8 +105,8 @@ void loop() {
 
   // ===== 4. WiFi 模式断线检查 =====
   if (!USE_SERIAL_TRANSPORT && WiFi.status() != WL_CONNECTED) {
-    strip.fill(strip.Color(128, 0, 128));  // 紫色表示WiFi断线
-    strip.show();
+    //strip.fill(strip.Color(128, 0, 128));  // 紫色表示WiFi断线
+    //strip.show();
     delay(100);
     return;
   }
@@ -114,6 +114,7 @@ void loop() {
   // ===== 5. Micro-ROS 状态机 =====
   switch (uros_state) {
     case WAITING_AGENT:
+    {
       //last_watchdog_feed = now;
       // 尝试 Ping Agent
       if (rmw_uros_ping_agent(100, 1) == RCL_RET_OK) {
@@ -126,6 +127,7 @@ void loop() {
         delay(250);
       }
       break;
+    }
 
     case AGENT_AVAILABLE:
       //last_watchdog_feed = now;
@@ -146,7 +148,7 @@ void loop() {
 
         // 检查Agent是否还在
         rcl_ret_t rc = rclc_executor_spin_some(&executor, RCL_MS_TO_NS(10));
-        if (rc != RCL_RET_OK) {
+        if (rc != RCL_RET_OK && rc != RCL_RET_TIMEOUT) {
           uros_state = AGENT_DISCONNECTED;
         }
 
@@ -169,8 +171,8 @@ void loop() {
 
     case AGENT_DISCONNECTED:
       // 断连处理
-      strip.fill(strip.Color(255, 0, 0));  // 亮起常亮红灯
-      strip.show();
+      //strip.fill(strip.Color(255, 0, 0));  // 亮起常亮红灯
+      //strip.show();
       destroy_entities();
       uros_state = WAITING_AGENT;
 
