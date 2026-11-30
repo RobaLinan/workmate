@@ -53,7 +53,10 @@ class PolicyNode(Node):
         self.q = None
         self.qd = np.zeros(4, dtype=np.float32)
         if self.mode == "sim":
+            # 从验证过的近线构型出发，避开策略的局部坏区
             self.q = self.action_offset.copy()
+            self.q[1] -= 0.35
+            self.q[2] += 0.15
             self.q[3] = -(self.q[1] + self.q[2])
             self.qd = np.zeros(4, dtype=np.float32)
             self.pub_js = self.create_publisher(JointState, "/joint_states", 10)
@@ -109,6 +112,11 @@ class PolicyNode(Node):
             msg.velocity = self.qd.tolist()
             self.pub_js.publish(msg)
         elif self.mode == "run":
+            # 安全层：单步限速 0.1 rad + 头部俯仰保护 ±0.3 rad
+            q_target = self.q + np.clip(q_target - self.q, -0.1, 0.1)
+            pitch_t = float(q_target[1] + q_target[2] + q_target[3])
+            if abs(pitch_t) > 0.3:
+                q_target[3] = -(q_target[1] + q_target[2])
             for i, pub in enumerate(self.cmd_pubs):
                 msg = Float32()
                 msg.data = float(q_target[i])

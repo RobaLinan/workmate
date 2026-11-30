@@ -93,6 +93,7 @@ class WorkmateReachEnvCfg(DirectRLEnvCfg):
     joint_action_limit = JOINT_LIMIT
     joint_action_offset = (0.0, 0.0, 0.0, 0.0)
     reset_q23_max = 1.35
+    action_lag_alpha_range = (1.0, 1.0)  # 动作一阶滞后系数范围（1=无滞后）
     # 目标从"头部水平可达"的构型空间采样（FK 生成），保证任务本身可行
     success_dist = 0.02
     rew_success = 4.0
@@ -114,6 +115,8 @@ class WorkmateReachEnv(DirectRLEnv):
         self._actions = torch.zeros(self.num_envs, 4, device=self.device)
         self._prev_actions = torch.zeros(self.num_envs, 4, device=self.device)
         self._joint_targets = torch.zeros(self.num_envs, 4, device=self.device)
+        self._lag_target = torch.zeros(self.num_envs, 4, device=self.device)
+        self._lag_alpha = torch.ones(self.num_envs, 1, device=self.device)
         self._dist = torch.ones(self.num_envs, device=self.device)
 
     def _setup_scene(self):
@@ -143,7 +146,12 @@ class WorkmateReachEnv(DirectRLEnv):
 
     def _pre_physics_step(self, actions: torch.Tensor) -> None:
         self._actions = torch.clamp(actions, -1.0, 1.0)
-        self._joint_targets = self._limit_mid + self._actions * self._limit_half
+        desired = self._limit_mid + self._actions * self._limit_half
+        if self.cfg.action_lag_alpha_range[1] < 1.0:
+            self._lag_target = self._lag_alpha * self._lag_target + (1.0 - self._lag_alpha) * desired
+            self._joint_targets = self._lag_target
+        else:
+            self._joint_targets = desired
 
     def _apply_action(self) -> None:
         self.robot.set_joint_position_target(self._joint_targets, joint_ids=self._joint_ids)
@@ -213,6 +221,9 @@ class WorkmateReachEnv(DirectRLEnv):
 
         ee0 = forward_kinematics(q)
         self._target_pos[env_ids] = self._sample_targets(n, ee0)
+        lo, hi = self.cfg.action_lag_alpha_range
+        self._lag_alpha[env_ids] = torch.empty((n, 1), device=self.device).uniform_(lo, hi)
+        self._lag_target[env_ids] = q
         self._actions[env_ids] = 0.0
         self._prev_actions[env_ids] = 0.0
         self._joint_targets[env_ids] = q

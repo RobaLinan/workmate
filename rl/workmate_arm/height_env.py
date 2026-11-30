@@ -25,6 +25,7 @@ class WorkmateHeightEnvCfg(WorkmateReachEnvCfg):
     joint_action_offset = (0.0, 2.1, -0.35, -1.8)
     joint_action_limit = (0.3, 0.65, 0.65, 1.2)
     reset_q23_max = 2.9
+    action_lag_alpha_range = (0.4, 0.8)  # 舵机响应滞后随机化（tau ≈ 0.05-0.22s）
     fixed_height = None  # 诊断用：设为 float 则目标高度固定
 
 
