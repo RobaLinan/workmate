@@ -88,6 +88,7 @@ class PolicyNode(Node):
             self._js_sub = self.create_subscription(JointState, "/joint_states", self._js_cb, 10)
         if self.mode == "gazebo":
             self.cmd_pub = self.create_publisher(JointTrajectory, "/set_joint_trajectory", 10)
+            self.time_pub = self.create_publisher(Float32, "/cmd/move_time", 10)
         if self.mode == "run":
             self.cmd_pubs = [self.create_publisher(Float32, f"/cmd/joint{i + 1}", 10) for i in range(4)]
             self.time_pub = self.create_publisher(Float32, "/cmd/move_time", 10)
@@ -210,6 +211,10 @@ class PolicyNode(Node):
                     msg.data = float(q_safe[i])
                     pub.publish(msg)
 
+        if self.mode in ("run", "gazebo") and self.tick % 20 == 0:
+            tmsg = Float32()
+            tmsg.data = self.move_time_ms
+            self.time_pub.publish(tmsg)
         self.tick += 1
         if self.tick % 10 == 0:
             pitch = float(self.q[1] + self.q[2] + self.q[3])
