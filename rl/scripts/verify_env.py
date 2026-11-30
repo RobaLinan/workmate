@@ -59,20 +59,33 @@ def main() -> None:
     fk_err = (ee_fk - ee_sim).abs().max().item()
     print(f"[check] FK vs PhysX 末端误差 = {fk_err:.5f} m")
 
+    pitch = q[:, 1] + q[:, 2] + q[:, 3]
+    print(f"[check] 头部俯仰 |q2+q3+q4| max = {pitch.abs().max():.4f} rad (软约束，训练后应接近 0)")
+    print(f"[check] 驱动 stiffness = {env.robot.root_physx_view.get_dof_stiffnesses()[0].tolist()}")
+    print(f"[check] 驱动 damping   = {env.robot.root_physx_view.get_dof_dampings()[0].tolist()}")
+    print(f"[check] 驱动力矩上限 = {env.robot.root_physx_view.get_dof_max_forces()[0].tolist()}")
+
+    rho = torch.norm(env._target_pos - torch.tensor([0.0, 0.0, 0.0977], device=env.device), dim=-1)
+    print(f"[check] 目标半径 mean={rho.mean():.3f} min={rho.min():.3f} max={rho.max():.3f} m (期望 0.235-0.30)")
+
     dist0 = torch.norm(ee_fk - env._target_pos, dim=-1)
     print(
         f"[check] 初始距离 mean={dist0.mean():.3f} min={dist0.min():.3f} max={dist0.max():.3f} m"
         f" (阈值 {cfg.success_dist} m)"
     )
 
+    actions = torch.zeros(env.num_envs, 4, device=env.device)
     for i in range(args_cli.steps):
-        actions = torch.rand(env.num_envs, 4, device=env.device) * 2.0 - 1.0
+        # 低通滤波随机动作：比每步全幅跳变更接近训练后策略的平滑输出
+        actions = 0.9 * actions + 0.1 * (torch.rand(env.num_envs, 4, device=env.device) * 2.0 - 1.0)
         obs, rew, terminated, time_outs, _ = env.step(actions)
         if i % 5 == 0 or i == args_cli.steps - 1:
+            q_now = env.robot.data.joint_pos
             dist = torch.norm(env._ee_pos_local() - env._target_pos, dim=-1)
+            pitch = (q_now[:, 1] + q_now[:, 2] + q_now[:, 3]).abs().max()
             print(
                 f"[step {i:2d}] rew_mean={rew.mean():.3f} dist_mean={dist.mean():.3f} "
-                f"terminated={int(terminated.sum())} time_out={int(time_outs.sum())} obs={tuple(obs['policy'].shape)}"
+                f"head_pitch={pitch:.3f} terminated={int(terminated.sum())} time_out={int(time_outs.sum())}"
             )
 
     assert torch.isfinite(obs["policy"]).all()

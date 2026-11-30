@@ -43,9 +43,25 @@ ROBOT_CFG = ArticulationCfg(
         joint_vel={".*": 0.0},
     ),
     actuators={
-        "arm": ImplicitActuatorCfg(
-            joint_names_expr=list(JOINT_NAMES),
-            effort_limit_sim=50.0,
+        # 力矩上限取 config/urdf/workmate.urdf 的实机估算（4axis URDF 里的 50 N·m 是占位值）
+        "base_shoulder": ImplicitActuatorCfg(
+            joint_names_expr=["joint1", "joint2"],
+            effort_limit_sim=8.5,
+            velocity_limit_sim=2.0,
+            stiffness=40.0,
+            damping=2.0,
+        ),
+        "elbow": ImplicitActuatorCfg(
+            joint_names_expr=["joint3"],
+            effort_limit_sim=4.5,
+            velocity_limit_sim=2.0,
+            stiffness=40.0,
+            damping=2.0,
+        ),
+        "head": ImplicitActuatorCfg(
+            joint_names_expr=["joint4"],
+            effort_limit_sim=2.5,
+            velocity_limit_sim=2.0,
             stiffness=40.0,
             damping=2.0,
         ),
@@ -68,12 +84,14 @@ class WorkmateReachEnvCfg(DirectRLEnvCfg):
         num_envs=64, env_spacing=2.0, replicate_physics=True, clone_in_fabric=True
     )
 
-    # 目标采样：以肩点 (0,0,0.0977) 为中心的球壳
-    target_rho = (0.12, 0.28)
+    # 目标采样：以肩点 (0,0,0.0977) 为中心的球壳。半径下限受 joint3 限位约束：
+    # r_min = sqrt(L1^2 + L2^2 + 2*L1*L2*cos(1.5)) ≈ 0.227 m，上限 L1+L2 ≈ 0.307 m
+    target_rho = (0.235, 0.30)
     target_sin_phi = (-0.15, 0.95)
     success_dist = 0.02
     rew_success = 4.0
     rew_action_rate = -0.01
+    rew_head_level = -2.0  # 头部水平软约束：rew = -w * (q2+q3+q4)^2
 
 
 class WorkmateReachEnv(DirectRLEnv):
@@ -132,9 +150,16 @@ class WorkmateReachEnv(DirectRLEnv):
 
     def _get_rewards(self) -> torch.Tensor:
         dist = self._dist
+        q = self._joint_pos()
+        pitch = q[:, 1] + q[:, 2] + q[:, 3]
         action_rate = torch.sum((self._actions - self._prev_actions) ** 2, dim=-1)
         self._prev_actions = self._actions.clone()
-        return -dist + self.cfg.rew_success * (dist < self.cfg.success_dist) + self.cfg.rew_action_rate * action_rate
+        return (
+            -dist
+            + self.cfg.rew_success * (dist < self.cfg.success_dist)
+            + self.cfg.rew_action_rate * action_rate
+            + self.cfg.rew_head_level * pitch**2
+        )
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
         self._dist = torch.norm(self._ee_pos_local() - self._target_pos, dim=-1)
