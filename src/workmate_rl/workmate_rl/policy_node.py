@@ -20,7 +20,7 @@ from std_msgs.msg import Float32
 
 from .kinematics import forward_kinematics
 
-ALT_MIN = 0.03  # z=0.13：验证过的下边界（更低会进入极限环）
+ALT_MIN = 0.10  # z=0.20：验证过的稳定下边界（更低会进入极限环）
 ALT_MAX = 0.19
 VMAX = 2.0  # rad/s，与训练时的 velocity_limit 一致
 INERTIA = np.array([0.005, 0.002, 0.0005, 0.00005], dtype=np.float32)
