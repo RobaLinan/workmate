@@ -195,8 +195,9 @@ class PolicyNode(Node):
             msg.velocity = self.qd.tolist()
             self.pub_js.publish(msg)
         elif self.mode in ("run", "gazebo"):
-            # 安全层：单步限速 0.1 rad + 头部俯仰保护 ±0.3 rad
-            q_safe = self.q + np.clip(self.q_target - self.q, -self.max_delta, self.max_delta)
+            # 直接下发 q_target：q_cmd 本身每拍限速 max_delta，无需再锚定实测位置。
+            # 锚定实测会把指令速率压到反馈环往返时间（实测 ~0.3s/步），造成低频顿挫。
+            q_safe = self.q_target.copy()
             pitch_safe = float(q_safe[1] + q_safe[2] + q_safe[3])
             if self.target_mode == "line" and abs(pitch_safe) > 0.3:
                 q_safe[3] = -(q_safe[1] + q_safe[2])
