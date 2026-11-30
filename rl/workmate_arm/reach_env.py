@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import pathlib
 from collections.abc import Sequence
 
@@ -22,7 +21,6 @@ from .kinematics import forward_kinematics
 USD_PATH = pathlib.Path(__file__).resolve().parents[1] / "assets" / "workmate.usd"
 JOINT_NAMES = ("joint1", "joint2", "joint3", "joint4")
 JOINT_LIMIT = (3.1, 1.5, 1.5, 1.5)
-SHOULDER_Z = 0.0977
 
 ROBOT_CFG = ArticulationCfg(
     prim_path="{ENV_REGEX_NS}/Robot",
@@ -43,24 +41,31 @@ ROBOT_CFG = ArticulationCfg(
         joint_vel={".*": 0.0},
     ),
     actuators={
-        # 力矩上限取 config/urdf/workmate.urdf 的实机估算（4axis URDF 里的 50 N·m 是占位值）
-        "base_shoulder": ImplicitActuatorCfg(
-            joint_names_expr=["joint1", "joint2"],
-            effort_limit_sim=8.5,
+        # 力矩上限 = 幻尔舵机堵转扭矩 x 0.9：HTD-35H / HTD-85H / HTD-30H / HX-12H
+        "joint1": ImplicitActuatorCfg(
+            joint_names_expr=["joint1"],
+            effort_limit_sim=3.1,
             velocity_limit_sim=2.0,
             stiffness=40.0,
             damping=2.0,
         ),
-        "elbow": ImplicitActuatorCfg(
+        "joint2": ImplicitActuatorCfg(
+            joint_names_expr=["joint2"],
+            effort_limit_sim=7.5,
+            velocity_limit_sim=2.0,
+            stiffness=40.0,
+            damping=2.0,
+        ),
+        "joint3": ImplicitActuatorCfg(
             joint_names_expr=["joint3"],
-            effort_limit_sim=4.5,
+            effort_limit_sim=2.6,
             velocity_limit_sim=2.0,
             stiffness=40.0,
             damping=2.0,
         ),
-        "head": ImplicitActuatorCfg(
+        "joint4": ImplicitActuatorCfg(
             joint_names_expr=["joint4"],
-            effort_limit_sim=2.5,
+            effort_limit_sim=1.1,
             velocity_limit_sim=2.0,
             stiffness=40.0,
             damping=2.0,
@@ -84,14 +89,13 @@ class WorkmateReachEnvCfg(DirectRLEnvCfg):
         num_envs=64, env_spacing=2.0, replicate_physics=True, clone_in_fabric=True
     )
 
-    # 目标采样：以肩点 (0,0,0.0977) 为中心的球壳。半径下限受 joint3 限位约束：
-    # r_min = sqrt(L1^2 + L2^2 + 2*L1*L2*cos(1.5)) ≈ 0.227 m，上限 L1+L2 ≈ 0.307 m
-    target_rho = (0.235, 0.30)
-    target_sin_phi = (-0.15, 0.95)
+    # 动作范围：joint1 全向转动，其余在 URDF 限位内收一点
+    joint_action_limit = JOINT_LIMIT
+    # 目标从"头部水平可达"的构型空间采样（FK 生成），保证任务本身可行
     success_dist = 0.02
     rew_success = 4.0
     rew_action_rate = -0.01
-    rew_head_level = -2.0  # 头部水平软约束：rew = -w * (q2+q3+q4)^2
+    rew_head_level = -5.0  # 头部水平软约束：rew = -w * (q2+q3+q4)^2
 
 
 class WorkmateReachEnv(DirectRLEnv):
@@ -102,7 +106,7 @@ class WorkmateReachEnv(DirectRLEnv):
         self._joint_ids, joint_names = self.robot.find_joints(list(JOINT_NAMES), preserve_order=True)
         if list(joint_names) != list(JOINT_NAMES):
             raise RuntimeError(f"关节顺序不符: {joint_names}")
-        self._limit_half = torch.tensor(JOINT_LIMIT, device=self.device)
+        self._limit_half = torch.tensor(self.cfg.joint_action_limit, device=self.device)
         self._target_pos = torch.zeros(self.num_envs, 3, device=self.device)
         self._actions = torch.zeros(self.num_envs, 4, device=self.device)
         self._prev_actions = torch.zeros(self.num_envs, 4, device=self.device)
@@ -167,30 +171,39 @@ class WorkmateReachEnv(DirectRLEnv):
         time_out = self.episode_length_buf >= self.max_episode_length - 1
         return terminated, time_out
 
+    def _sample_targets(self, n: int, ee0: torch.Tensor) -> torch.Tensor:
+        target = forward_kinematics(self._sample_level_configs(n))
+        for _ in range(10):
+            bad = (target[:, 2] < 0.05) | (torch.norm(target - ee0, dim=-1) < 0.08)
+            if not bad.any():
+                break
+            target[bad] = forward_kinematics(self._sample_level_configs(int(bad.sum())))
+        return target
+
+    def _sample_level_configs(self, n: int) -> torch.Tensor:
+        """采样头部水平（q4=-(q2+q3)）且 |q2+q3| 在限位内的关节构型。"""
+        lim = self._limit_half
+        q1 = sample_uniform(-0.9, 0.9, (n,), self.device) * lim[0]
+        q3 = sample_uniform(-0.9, 0.9, (n,), self.device) * lim[2]
+        lo = torch.clamp(-0.9 * lim[1] - q3, min=-0.9 * lim[1])
+        hi = torch.clamp(0.9 * lim[1] - q3, max=0.9 * lim[1])
+        q2 = lo + (hi - lo) * torch.rand(n, device=self.device)
+        return torch.stack((q1, q2, q3, -(q2 + q3)), dim=-1)
+
     def _reset_idx(self, env_ids: Sequence[int] | None):
         if env_ids is None:
             env_ids = self.robot._ALL_INDICES
         super()._reset_idx(env_ids)
         n = len(env_ids)
 
-        q = 0.9 * sample_uniform(-1.0, 1.0, (n, 4), self.device) * self._limit_half
+        q = self._sample_level_configs(n)
         qd = torch.zeros_like(q)
         self.robot.write_joint_state_to_sim(q, qd, None, env_ids)
         self.robot.data.joint_pos[env_ids] = q
         self.robot.data.joint_vel[env_ids] = qd
 
-        psi = sample_uniform(-math.pi, math.pi, (n,), self.device)
-        phi = torch.asin(sample_uniform(*self.cfg.target_sin_phi, (n,), self.device))
-        rho = sample_uniform(*self.cfg.target_rho, (n,), self.device)
-        cos_phi = torch.cos(phi)
-        self._target_pos[env_ids] = torch.stack(
-            (
-                rho * cos_phi * torch.cos(psi),
-                rho * cos_phi * torch.sin(psi),
-                SHOULDER_Z + rho * torch.sin(phi),
-            ),
-            dim=-1,
-        )
+        ee0 = forward_kinematics(q)
+        self._target_pos[env_ids] = self._sample_targets(n, ee0)
         self._actions[env_ids] = 0.0
         self._prev_actions[env_ids] = 0.0
         self._joint_targets[env_ids] = q
