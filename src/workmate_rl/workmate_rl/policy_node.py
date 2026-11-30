@@ -177,7 +177,10 @@ class PolicyNode(Node):
             ee_now = forward_kinematics(self.q)
             z_err = abs(float(ee_now[2] - target[2]))
             if z_err > self.hold_eps:  # 保持区：误差 <1cm 时冻结指令
-                delta = np.clip(cand - self.q_cmd, -self.max_delta, self.max_delta)
+                # 接近目标时自适应缩小步长（误差大时全速），否则大步长会跨过
+                # 保持区、形成往返极限环
+                step = float(np.clip(2.5 * z_err, 0.03, self.max_delta))
+                delta = np.clip(cand - self.q_cmd, -step, step)
                 self.q_cmd = self.q_cmd + delta
             if self.target_mode == "height_ik":
                 # j4 不交给策略：按 height.py 的几何关系跟随已下发的 j2/j3，
