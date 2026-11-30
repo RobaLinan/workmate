@@ -42,33 +42,35 @@ ROBOT_CFG = ArticulationCfg(
     ),
     actuators={
         # 力矩上限 = 幻尔舵机堵转扭矩 x 0.9：HTD-35H / HTD-85H / HTD-30H / HX-12H
+        # 刚度按真机位置伺服建模（内部闭环、几乎无稳态误差）：K=400 下垂 <0.005 rad。
+        # 旧的 K=40 下垂可达数度，策略学会打满动作限位靠下垂到位，真机上会冲过目标。
         "joint1": ImplicitActuatorCfg(
             joint_names_expr=["joint1"],
             effort_limit_sim=3.1,
             velocity_limit_sim=2.0,
-            stiffness=40.0,
-            damping=2.0,
+            stiffness=400.0,
+            damping=5.0,
         ),
         "joint2": ImplicitActuatorCfg(
             joint_names_expr=["joint2"],
             effort_limit_sim=7.5,
             velocity_limit_sim=2.0,
-            stiffness=40.0,
-            damping=2.0,
+            stiffness=400.0,
+            damping=5.0,
         ),
         "joint3": ImplicitActuatorCfg(
             joint_names_expr=["joint3"],
             effort_limit_sim=2.6,
             velocity_limit_sim=2.0,
-            stiffness=40.0,
-            damping=2.0,
+            stiffness=400.0,
+            damping=5.0,
         ),
         "joint4": ImplicitActuatorCfg(
             joint_names_expr=["joint4"],
             effort_limit_sim=1.1,
             velocity_limit_sim=2.0,
-            stiffness=40.0,
-            damping=2.0,
+            stiffness=400.0,
+            damping=5.0,
         ),
     },
 )
