@@ -17,6 +17,7 @@ from ament_index_python.packages import get_package_share_directory
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float32
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from .kinematics import forward_kinematics
 
@@ -35,7 +36,7 @@ class PolicyNode(Node):
         self.declare_parameter("model_path", "")
         self.declare_parameter("rate_hz", 20.0)
         self.mode = self.get_parameter("mode").value
-        if self.mode not in ("sim", "dry_run", "run"):
+        if self.mode not in ("sim", "dry_run", "run", "gazebo"):
             raise ValueError(f"未知 mode: {self.mode}")
         self.dt = 1.0 / float(self.get_parameter("rate_hz").value)
         self.sub_div = max(1, int(round(self.dt / 0.005)))
@@ -69,6 +70,8 @@ class PolicyNode(Node):
         else:
             self.q_target = np.zeros(4, dtype=np.float32)
             self._js_sub = self.create_subscription(JointState, "/joint_states", self._js_cb, 10)
+        if self.mode == "gazebo":
+            self.cmd_pub = self.create_publisher(JointTrajectory, "/set_joint_trajectory", 10)
         if self.mode == "run":
             self.cmd_pubs = [self.create_publisher(Float32, f"/cmd/joint{i + 1}", 10) for i in range(4)]
             self.time_pub = self.create_publisher(Float32, "/cmd/move_time", 10)
@@ -128,16 +131,27 @@ class PolicyNode(Node):
             msg.position = self.q.tolist()
             msg.velocity = self.qd.tolist()
             self.pub_js.publish(msg)
-        elif self.mode == "run":
+        elif self.mode in ("run", "gazebo"):
             # 安全层：单步限速 0.1 rad + 头部俯仰保护 ±0.3 rad
             q_safe = self.q + np.clip(self.q_target - self.q, -0.1, 0.1)
             pitch_safe = float(q_safe[1] + q_safe[2] + q_safe[3])
             if abs(pitch_safe) > 0.3:
                 q_safe[3] = -(q_safe[1] + q_safe[2])
-            for i, pub in enumerate(self.cmd_pubs):
-                msg = Float32()
-                msg.data = float(q_safe[i])
-                pub.publish(msg)
+            if self.mode == "gazebo":
+                traj = JointTrajectory()
+                traj.header.stamp = self.get_clock().now().to_msg()
+                traj.joint_names = list(self.joint_names)
+                pt = JointTrajectoryPoint()
+                pt.positions = [float(v) for v in q_safe]
+                pt.time_from_start.sec = 0
+                pt.time_from_start.nanosec = 50_000_000
+                traj.points = [pt]
+                self.cmd_pub.publish(traj)
+            else:
+                for i, pub in enumerate(self.cmd_pubs):
+                    msg = Float32()
+                    msg.data = float(q_safe[i])
+                    pub.publish(msg)
 
         self.tick += 1
         if self.tick % 10 == 0:
