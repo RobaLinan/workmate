@@ -26,7 +26,7 @@ ALT_MAX = 0.19
 VMAX = 2.0  # rad/s，与训练时的 velocity_limit 一致
 INERTIA = np.array([0.005, 0.002, 0.0005, 0.00005], dtype=np.float32)
 EFFORT = np.array([3.1, 7.5, 2.6, 1.1], dtype=np.float32)
-KP, KD = 40.0, 2.0  # 与 Isaac 训练时一致的伺服增益
+KP, KD = 40.0, 2.0  # 节点植物增益（近似 Isaac 伺服）
 
 
 class PolicyNode(Node):
@@ -63,6 +63,7 @@ class PolicyNode(Node):
         self.alt = 0.10
         self.a_filt = np.zeros(4, dtype=np.float32)
         self.q_cmd = None
+        self.cmd_tick = 0
         self.q = None
         self.qd = np.zeros(4, dtype=np.float32)
         if self.mode == "sim":
@@ -156,12 +157,17 @@ class PolicyNode(Node):
             return
 
         a, ee, target = self._infer()
-        # 部署安全层：动作低通（0.5/0.5）+ 每拍斜率限幅，抑制关节抖动
+        # 部署安全层：5Hz 指令更新（对齐真机 move_time=200ms）+ 低通/限幅/死区
+        self.cmd_tick += 1
         self.a_filt = 0.5 * self.a_filt + 0.5 * np.clip(a, -1.0, 1.0)
-        self.q_target = self.action_offset + self.a_filt * self.action_limit
+        cand = self.action_offset + self.a_filt * self.action_limit
         if self.q_cmd is None:
             self.q_cmd = self.q.copy()
-        self.q_target = self.q_cmd + np.clip(self.q_target - self.q_cmd, -0.05, 0.05)
+        if self.cmd_tick % 4 == 0:
+            delta = np.clip(cand - self.q_cmd, -0.03, 0.03)
+            delta[np.abs(delta) < 0.01] = 0.0
+            self.q_cmd = self.q_cmd + delta
+        self.q_target = self.q_cmd
         self.q_cmd = self.q_target.copy()
 
         if self.mode == "sim":
