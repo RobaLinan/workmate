@@ -178,6 +178,12 @@ class PolicyNode(Node):
             if z_err > self.hold_eps:  # 保持区：误差 <1cm 时冻结指令
                 delta = np.clip(cand - self.q_cmd, -self.max_delta, self.max_delta)
                 self.q_cmd = self.q_cmd + delta
+            if self.target_mode == "height_ik":
+                # j4 不交给策略：按 height.py 的几何关系跟随已下发的 j2/j3，
+                # 保持区冻结时也继续限速收敛，避免末端停在半路
+                off = float(self.ik_params.get("J4_OFFSET", 0.3))
+                j4_tgt = self.q_cmd[1] - self.q_cmd[2] - np.pi / 2.0 - off
+                self.q_cmd[3] += np.clip(j4_tgt - self.q_cmd[3], -self.max_delta, self.max_delta)
         self.q_target = self.q_cmd
         self.q_cmd = self.q_target.copy()
 
