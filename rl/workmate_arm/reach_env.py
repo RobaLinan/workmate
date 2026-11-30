@@ -31,7 +31,7 @@ ROBOT_CFG = ArticulationCfg(
             max_depenetration_velocity=1.0,
         ),
         articulation_props=sim_utils.ArticulationRootPropertiesCfg(
-            enabled_self_collisions=False,
+            enabled_self_collisions=True,
             fix_root_link=True,
         ),
     ),
@@ -117,6 +117,8 @@ class WorkmateReachEnv(DirectRLEnv):
         self._joint_targets = torch.zeros(self.num_envs, 4, device=self.device)
         self._lag_target = torch.zeros(self.num_envs, 4, device=self.device)
         self._lag_alpha = torch.ones(self.num_envs, 1, device=self.device)
+        self._last_aux = None
+        self._aux_target = torch.zeros(self.num_envs, 4, device=self.device)
         self._dist = torch.ones(self.num_envs, device=self.device)
 
     def _setup_scene(self):
@@ -221,6 +223,9 @@ class WorkmateReachEnv(DirectRLEnv):
 
         ee0 = forward_kinematics(q)
         self._target_pos[env_ids] = self._sample_targets(n, ee0)
+        if self._last_aux is not None:
+            self._aux_target[env_ids] = self._last_aux
+            self._last_aux = None
         lo, hi = self.cfg.action_lag_alpha_range
         self._lag_alpha[env_ids] = torch.empty((n, 1), device=self.device).uniform_(lo, hi)
         self._lag_target[env_ids] = q

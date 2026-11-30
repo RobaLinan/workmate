@@ -16,7 +16,7 @@ setup(
         ("share/" + package_name + "/rviz", ["rviz/workmate.rviz"]),
         (
             "share/" + package_name + "/models",
-            ["models/workmate_height_front.onnx", "models/workmate_height_front.json"],
+            ["models/workmate_height_safe.onnx", "models/workmate_height_safe.json"],
         ),
     ],
     install_requires=["setuptools"],

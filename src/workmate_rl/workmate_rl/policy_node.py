@@ -21,7 +21,7 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from .kinematics import forward_kinematics
 
-ALT_MIN = 0.10  # z=0.20：验证过的稳定下边界（更低会进入极限环）
+ALT_MIN = 0.0
 ALT_MAX = 0.19
 VMAX = 2.0  # rad/s，与训练时的 velocity_limit 一致
 INERTIA = np.array([0.005, 0.002, 0.0005, 0.00005], dtype=np.float32)
@@ -44,7 +44,7 @@ class PolicyNode(Node):
         model_path = self.get_parameter("model_path").value
         if not model_path:
             model_path = str(
-                pathlib.Path(get_package_share_directory("workmate_rl")) / "models" / "workmate_height_front.onnx"
+                pathlib.Path(get_package_share_directory("workmate_rl")) / "models" / "workmate_height_safe.onnx"
             )
         meta = json.loads(pathlib.Path(model_path).with_suffix(".json").read_text())
         self.joint_names = list(meta["joint_names"])
@@ -52,6 +52,8 @@ class PolicyNode(Node):
         self.action_offset = np.asarray(meta.get("action_offset", [0.0] * 4), dtype=np.float32)
         self.target_x = float(meta.get("target_x", 0.18))
         self.alt_z0 = float(meta.get("alt_z0", 0.10))
+        self.target_mode = meta.get("target_mode", "line")
+        self.ik_params = meta.get("ik_params", {})
         self.session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
         self.get_logger().info(
             f"model={model_path} mode={self.mode} rate={1.0 / self.dt:.1f}Hz "
@@ -63,8 +65,11 @@ class PolicyNode(Node):
         self.q = None
         self.qd = np.zeros(4, dtype=np.float32)
         if self.mode == "sim":
-            self.q = self.action_offset.copy()
-            self.q[3] = -(self.q[1] + self.q[2])
+            if self.target_mode == "height_ik":
+                self.q = self._ik_height(0.10)
+            else:
+                self.q = self.action_offset.copy()
+                self.q[3] = -(self.q[1] + self.q[2])
             self.q_target = self.q.copy()
             self.pub_js = self.create_publisher(JointState, "/joint_states", 10)
         else:
@@ -96,8 +101,34 @@ class PolicyNode(Node):
             if all(n in vel for n in self.joint_names):
                 self.qd = np.array([vel[n] for n in self.joint_names], dtype=np.float32)
 
+    def _ik_height(self, alt: float) -> np.ndarray:
+        L1 = self.ik_params.get("L1", 0.169)
+        L2 = self.ik_params.get("L2", 0.127)
+        X = self.ik_params.get("X", 0.15)
+        MIN_X = self.ik_params.get("MIN_X", 0.08)
+        R_MAX = self.ik_params.get("R_MAX", 0.294)
+        OFF = self.ik_params.get("J4_OFFSET", 0.3)
+        y = -0.1 - alt
+        x = X
+        r = (x * x + y * y) ** 0.5
+        if r > R_MAX:
+            x = max((R_MAX * R_MAX - y * y) ** 0.5, 0.0)
+        x = max(x, MIN_X)
+        if (x * x + y * y) ** 0.5 > R_MAX:
+            y = (1.0 if y >= 0 else -1.0) * max(R_MAX * R_MAX - x * x, 0.0) ** 0.5
+        c = max(-1.0, min(1.0, (x * x + y * y - L1 * L1 - L2 * L2) / (2.0 * L1 * L2)))
+        t3 = np.arccos(c)
+        t2 = np.arctan2(y, x) - np.arctan2(L2 * np.sin(t3), L1 + L2 * np.cos(t3))
+        j2, j3 = -t2, -t3
+        j4 = j2 - j3 - np.pi / 2.0 - OFF
+        return np.array([0.0, j2, j3, j4], dtype=np.float32)
+
     def _infer(self):
-        target = np.array([self.target_x, 0.0, self.alt_z0 + self.alt], dtype=np.float32)
+        if self.target_mode == "height_ik":
+            target = forward_kinematics(self._ik_height(self.alt))
+            target = target.astype(np.float32)
+        else:
+            target = np.array([self.target_x, 0.0, self.alt_z0 + self.alt], dtype=np.float32)
         ee = forward_kinematics(self.q)
         obs = np.concatenate([self.q, self.qd, ee, target]).astype(np.float32)[None]
         a = self.session.run(None, {"obs": obs})[0][0]
@@ -135,7 +166,7 @@ class PolicyNode(Node):
             # 安全层：单步限速 0.1 rad + 头部俯仰保护 ±0.3 rad
             q_safe = self.q + np.clip(self.q_target - self.q, -0.1, 0.1)
             pitch_safe = float(q_safe[1] + q_safe[2] + q_safe[3])
-            if abs(pitch_safe) > 0.3:
+            if self.target_mode == "line" and abs(pitch_safe) > 0.3:
                 q_safe[3] = -(q_safe[1] + q_safe[2])
             if self.mode == "gazebo":
                 traj = JointTrajectory()
