@@ -36,8 +36,8 @@ class PolicyNode(Node):
         self.declare_parameter("model_path", "")
         self.declare_parameter("rate_hz", 20.0)
         self.declare_parameter("initial_alt", 0.10)
-        self.declare_parameter("cmd_rate_hz", 10.0)
-        self.declare_parameter("max_delta", 0.1)
+        self.declare_parameter("cmd_rate_hz", 20.0)
+        self.declare_parameter("max_delta", 0.05)
         self.declare_parameter("move_time_ms", 100.0)
         self.declare_parameter("hold_eps", 0.01)
         self.mode = self.get_parameter("mode").value
@@ -174,7 +174,7 @@ class PolicyNode(Node):
         if self.cmd_tick % self.cmd_div == 0:
             ee_now = forward_kinematics(self.q)
             z_err = abs(float(ee_now[2] - target[2]))
-            if z_err > self.hold_eps:  # 保持区：误差小于阈值时冻结指令
+            if z_err > self.hold_eps:  # 保持区：误差 <1cm 时冻结指令
                 delta = np.clip(cand - self.q_cmd, -self.max_delta, self.max_delta)
                 self.q_cmd = self.q_cmd + delta
         self.q_target = self.q_cmd
