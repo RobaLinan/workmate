@@ -110,6 +110,8 @@ def main() -> None:
     succ_pitch_sum = succ_pitch_max = 0.0
     zerr_sum = intol_sum = 0.0
     zerr_ss = intol_ss = ss_count = 0
+    q_sum = torch.zeros(4, device=env.device)
+    err_sum = torch.zeros(3, device=env.device)
     with torch.inference_mode():
         for step_i in range(args_cli.steps):
             q_before = robot.data.joint_pos.clone()
@@ -131,6 +133,8 @@ def main() -> None:
                 intol_ss += float((dz < getattr(env_cfg, "hold_dist", 0.01)).float().mean())
                 ss_count += 1
             q = robot.data.joint_pos
+            q_sum += q.mean(dim=0)
+            err_sum += (ee - raw_env._target_pos).abs().mean(dim=0)
             pitch = (q[:, 1] + q[:, 2] + q[:, 3]).abs()
             pitch_sum += float(pitch.mean())
             pitch_max = max(pitch_max, float(pitch.max()))
@@ -143,6 +147,8 @@ def main() -> None:
     print(f"[eval] episodes={episodes} successes={successes} success_rate={successes / max(episodes, 1):.1%}")
     print(f"[eval] mean |head_pitch| = {pitch_sum / args_cli.steps:.3f} rad, max = {pitch_max:.3f} rad")
     print(f"[eval] mean reward/step = {rew_sum / args_cli.steps:.3f}")
+    print(f"[eval] mean q = {[round(float(v), 3) for v in (q_sum / args_cli.steps).tolist()]}")
+    print(f"[eval] mean |ee-target| xyz = {[round(float(v), 3) for v in (err_sum / args_cli.steps).tolist()]}")
     if args_cli.task == "height":
         print(f"[eval] mean |z-h| = {zerr_sum / args_cli.steps:.4f} m, in-tolerance fraction = {intol_sum / args_cli.steps:.1%}")
         if ss_count:

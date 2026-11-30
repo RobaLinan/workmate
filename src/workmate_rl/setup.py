@@ -1,0 +1,30 @@
+from setuptools import setup
+
+package_name = "workmate_rl"
+
+setup(
+    name=package_name,
+    version="0.1.0",
+    packages=[package_name],
+    data_files=[
+        ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
+        ("share/" + package_name, ["package.xml"]),
+        ("share/" + package_name + "/launch", ["launch/sim.launch.py"]),
+        ("share/" + package_name + "/rviz", ["rviz/workmate.rviz"]),
+        (
+            "share/" + package_name + "/models",
+            ["models/workmate_height_v2.onnx", "models/workmate_height_v2.json"],
+        ),
+    ],
+    install_requires=["setuptools"],
+    zip_safe=True,
+    maintainer="Roba",
+    maintainer_email="robalinan@gmail.com",
+    description="WorkMate RL policy deployment and local sim",
+    license="MIT",
+    entry_points={
+        "console_scripts": [
+            "policy_node = workmate_rl.policy_node:main",
+        ],
+    },
+)
