@@ -1,0 +1,25 @@
+{
+  "task": "height",
+  "checkpoint": "logs/rsl_rl/workmate_height/2026-11-30_02-50-36_v2/model_299.pt",
+  "obs_dim": 14,
+  "action_dim": 4,
+  "joint_names": [
+    "joint1",
+    "joint2",
+    "joint3",
+    "joint4"
+  ],
+  "action_limit": [
+    0.3,
+    1.5,
+    1.5,
+    1.5
+  ],
+  "obs_layout": [
+    "joint_pos(4)",
+    "joint_vel(4)",
+    "ee_pos(3)",
+    "target_pos(3)"
+  ],
+  "note": "policy 输出归一化动作 a∈[-1,1]；关节目标 = a * action_limit（URDF 帧）"
+}
