@@ -40,11 +40,12 @@ class PolicyNode(Node):
         model_path = self.get_parameter("model_path").value
         if not model_path:
             model_path = str(
-                pathlib.Path(get_package_share_directory("workmate_rl")) / "models" / "workmate_height_v2.onnx"
+                pathlib.Path(get_package_share_directory("workmate_rl")) / "models" / "workmate_height_front.onnx"
             )
         meta = json.loads(pathlib.Path(model_path).with_suffix(".json").read_text())
         self.joint_names = list(meta["joint_names"])
         self.action_limit = np.asarray(meta["action_limit"], dtype=np.float32)
+        self.action_offset = np.asarray(meta.get("action_offset", [0.0] * 4), dtype=np.float32)
         self.session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
         self.get_logger().info(f"model={model_path} mode={self.mode} rate={1.0 / self.dt:.1f}Hz")
 
@@ -52,7 +53,8 @@ class PolicyNode(Node):
         self.q = None
         self.qd = np.zeros(4, dtype=np.float32)
         if self.mode == "sim":
-            self.q = np.array([0.0, 0.8, -0.8, 0.0], dtype=np.float32)
+            self.q = self.action_offset.copy()
+            self.q[3] = -(self.q[1] + self.q[2])
             self.qd = np.zeros(4, dtype=np.float32)
             self.pub_js = self.create_publisher(JointState, "/joint_states", 10)
         else:
@@ -94,7 +96,7 @@ class PolicyNode(Node):
         if self.q is None:
             return
         a, ee, target = self._infer()
-        q_target = np.clip(a, -1.0, 1.0) * self.action_limit
+        q_target = self.action_offset + np.clip(a, -1.0, 1.0) * self.action_limit
 
         if self.mode == "sim":
             step = np.clip(q_target - self.q, -VMAX * self.dt, VMAX * self.dt)

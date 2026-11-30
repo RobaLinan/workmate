@@ -33,6 +33,7 @@ args = p.parse_args()
 
 meta = json.load(open(str(args.onnx).replace(".onnx", ".json")))
 lim = np.asarray(meta["action_limit"], np.float32)
+off = np.asarray(meta.get("action_offset", [0.0] * 4), np.float32)
 sess = ort.InferenceSession(args.onnx, providers=["CPUExecutionProvider"])
 q = np.asarray([float(v) for v in args.q.split(",")], np.float32)
 qd = np.zeros(4, np.float32)
@@ -42,4 +43,4 @@ for z in (0.10, 0.15, 0.20, 0.25, 0.29):
     tgt = np.array([0.18, 0.0, z], np.float32)
     obs = np.concatenate([q, qd, ee.astype(np.float32), tgt])[None]
     a = sess.run(None, {"obs": obs})[0][0]
-    print(f"target_z={z:.2f} -> a={np.round(a, 2).tolist()}  q_tgt={np.round(np.clip(a,-1,1)*lim, 2).tolist()}")
+    print(f"target_z={z:.2f} -> a={np.round(a, 2).tolist()}  q_tgt={np.round(off + np.clip(a,-1,1)*lim, 2).tolist()}")
