@@ -53,7 +53,7 @@ class PolicyNode(Node):
         model_path = self.get_parameter("model_path").value
         if not model_path:
             model_path = str(
-                pathlib.Path(get_package_share_directory("workmate_rl")) / "models" / "workmate_height_safe.onnx"
+                pathlib.Path(get_package_share_directory("workmate_rl")) / "models" / "workmate_height_servo1.onnx"
             )
         meta = json.loads(pathlib.Path(model_path).with_suffix(".json").read_text())
         self.joint_names = list(meta["joint_names"])
