@@ -146,12 +146,11 @@ class PolicyNode(Node):
         self.sub_step += 1
 
         if self.mode == "sim":
-            # PD + 力矩饱和 + 速度限幅，复现 Isaac 伺服行为（含稳态下垂）
-            for _ in range(10):
-                dtp = 0.0005
-                torque = np.clip(KP * (self.q_target - self.q) - KD * self.qd, -EFFORT, EFFORT)
-                self.qd = np.clip(self.qd + torque / INERTIA * dtp, -VMAX, VMAX)
-                self.q = self.q + self.qd * dtp
+            # 运动学平滑播放：限速连续积分（演示用，不模拟力矩/重力）
+            dtp = 0.005
+            step = np.clip(self.q_target - self.q, -VMAX * dtp, VMAX * dtp)
+            self.q = self.q + step
+            self.qd = step / dtp
 
         if self.sub_step % self.sub_div != 0:
             return
@@ -164,9 +163,11 @@ class PolicyNode(Node):
         if self.q_cmd is None:
             self.q_cmd = self.q.copy()
         if self.cmd_tick % 4 == 0:
-            delta = np.clip(cand - self.q_cmd, -0.03, 0.03)
-            delta[np.abs(delta) < 0.01] = 0.0
-            self.q_cmd = self.q_cmd + delta
+            ee_now = forward_kinematics(self.q)
+            z_err = abs(float(ee_now[2] - target[2]))
+            if z_err > 0.01:  # 保持区：误差 <1cm 时冻结指令
+                delta = np.clip(cand - self.q_cmd, -0.03, 0.03)
+                self.q_cmd = self.q_cmd + delta
         self.q_target = self.q_cmd
         self.q_cmd = self.q_target.copy()
 
