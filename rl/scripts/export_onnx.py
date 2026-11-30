@@ -113,8 +113,9 @@ def main() -> None:
         "action_dim": int(env.num_actions),
         "joint_names": list(JOINT_NAMES),
         "action_limit": list(env_cfg.joint_action_limit),
+        "action_offset": list(env_cfg.joint_action_offset),
         "obs_layout": ["joint_pos(4)", "joint_vel(4)", "ee_pos(3)", "target_pos(3)"],
-        "note": "policy 输出归一化动作 a∈[-1,1]；关节目标 = a * action_limit（URDF 帧）",
+        "note": "policy 输出归一化动作 a∈[-1,1]；关节目标 = action_offset + a * action_limit（URDF 帧）",
     }
     meta_path = out_path.with_suffix(".json")
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False))
