@@ -35,6 +35,7 @@ class PolicyNode(Node):
         self.declare_parameter("mode", "sim")
         self.declare_parameter("model_path", "")
         self.declare_parameter("rate_hz", 20.0)
+        self.declare_parameter("initial_alt", 0.10)
         self.mode = self.get_parameter("mode").value
         if self.mode not in ("sim", "dry_run", "run", "gazebo"):
             raise ValueError(f"未知 mode: {self.mode}")
@@ -60,7 +61,7 @@ class PolicyNode(Node):
             f"target_x={self.target_x:.2f} alt_z0={self.alt_z0:.2f}"
         )
 
-        self.alt = 0.10
+        self.alt = float(np.clip(self.get_parameter("initial_alt").value, ALT_MIN, ALT_MAX))
         self.a_filt = np.zeros(4, dtype=np.float32)
         self.q_cmd = None
         self.cmd_tick = 0
@@ -180,7 +181,7 @@ class PolicyNode(Node):
             self.pub_js.publish(msg)
         elif self.mode in ("run", "gazebo"):
             # 安全层：单步限速 0.1 rad + 头部俯仰保护 ±0.3 rad
-            q_safe = self.q + np.clip(self.q_target - self.q, -0.1, 0.1)
+            q_safe = self.q + np.clip(self.q_target - self.q, -0.03, 0.03)
             pitch_safe = float(q_safe[1] + q_safe[2] + q_safe[3])
             if self.target_mode == "line" and abs(pitch_safe) > 0.3:
                 q_safe[3] = -(q_safe[1] + q_safe[2])
