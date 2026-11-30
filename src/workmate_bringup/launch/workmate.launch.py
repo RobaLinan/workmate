@@ -116,6 +116,9 @@ def generate_launch_description():
         # 如果你的板子没有外接屏幕，或者在 SSH 下运行，可能需要配置环境变量
         # env={'DISPLAY': ':0'},
         output='screen',
+        # 显示时序就绪晚于本节点启动时会 BadRRCrtc 退出，崩溃后自动重拉
+        respawn=True,
+        respawn_delay=3.0,
     )
 
     return LaunchDescription([
@@ -145,7 +148,7 @@ def generate_launch_description():
             package='xvf3800_ros2',
             executable='xvf_control_node',
             name='xvf_spatial_node',
-            parameters=[{'vad_threshold': 500000.0}]
+            parameters=[{'vad_threshold': 250000.0}]
         ),
 
         # 4. 【听】音频流节点
@@ -181,12 +184,21 @@ def generate_launch_description():
             output = 'screen',
         ),
 
+        #8.5 简单控制：唤醒词 → 开追踪 + 表情，60 秒超时自动关
+        Node(
+            package='workmate_control',
+            executable='simple_control',
+            name='simple_control_node',
+            output = 'screen',
+        ),
+
         # 9. 自动跟随
         Node(
             package='npu_tracker_node',
             executable='npu_tracker_node',
             name='npu_tracker_node',
             output = 'screen',
+            parameters=[{"Kp_yaw": 0.001, "Kp_alt": 0.0002, "Move_time": 1000.0}],
         ),
 
         #10. 语音管道

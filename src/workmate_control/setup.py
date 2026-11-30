@@ -30,6 +30,7 @@ setup(
             'wakeword_node = workmate_control.wakeword_node:main', # 如果有 main 函数
             'command_record_node = workmate_control.command_recorder:main', # 如果有 main 函数
             'asr_node = workmate_control.asr_node:main', # 如果有 main 函数
+            'simple_control = workmate_control.simple_control:main', # 唤醒词→追踪开关+表情
             ],
         },
     )
