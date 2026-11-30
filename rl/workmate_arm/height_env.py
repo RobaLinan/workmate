@@ -25,6 +25,7 @@ class WorkmateHeightEnvCfg(WorkmateReachEnvCfg):
     joint_action_offset = (0.0, 2.1, -0.35, -1.8)
     joint_action_limit = (0.3, 0.65, 0.65, 1.2)
     reset_q23_max = 2.9
+    fixed_height = None  # 诊断用：设为 float 则目标高度固定
 
 
 class WorkmateHeightEnv(WorkmateReachEnv):
@@ -56,6 +57,9 @@ class WorkmateHeightEnv(WorkmateReachEnv):
         return q
 
     def _sample_targets(self, n: int, ee0: torch.Tensor) -> torch.Tensor:
+        if self.cfg.fixed_height is not None:
+            h = torch.full((n,), float(self.cfg.fixed_height), device=self.device)
+            return torch.stack((torch.full_like(h, self.cfg.line_x), torch.zeros_like(h), h), dim=-1)
         h = sample_uniform(*self.cfg.height_range, (n,), self.device)
         target = torch.stack(
             (torch.full_like(h, self.cfg.line_x), torch.zeros_like(h), h),

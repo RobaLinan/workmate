@@ -23,6 +23,7 @@ parser.add_argument("--checkpoint", type=str, required=True)
 parser.add_argument("--num_envs", type=int, default=128)
 parser.add_argument("--steps", type=int, default=100)
 parser.add_argument("--settle_steps", type=int, default=0, help="从第 N 步起统计稳态指标")
+parser.add_argument("--fixed_height", type=float, default=None, help="诊断用：固定目标高度")
 parser.add_argument("--seed", type=int, default=7)
 parser.add_argument("--video", type=str, default=None, help="mp4 输出路径；不传就不录")
 AppLauncher.add_app_launcher_args(parser)
@@ -70,6 +71,8 @@ def main() -> None:
         env_cfg, env_cls, agent_cls = WorkmateReachEnvCfg(), WorkmateReachEnv, WorkmateReachPPORunnerCfg
     env_cfg.scene.num_envs = args_cli.num_envs
     env_cfg.seed = args_cli.seed
+    if args_cli.fixed_height is not None and args_cli.task == "height":
+        env_cfg.fixed_height = args_cli.fixed_height
     raw_env = env_cls(env_cfg, render_mode="rgb_array" if args_cli.video else None)
     env = RslRlVecEnvWrapper(raw_env, clip_actions=1.0)
 

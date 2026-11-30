@@ -25,6 +25,12 @@ parser.add_argument("--num_envs", type=int, default=2048)
 parser.add_argument("--max_iterations", type=int, default=300)
 parser.add_argument("--seed", type=int, default=42)
 parser.add_argument("--run_name", type=str, default="")
+parser.add_argument("--fixed_height", type=float, default=None, help="诊断用：固定目标高度")
+parser.add_argument("--zero_penalties", action="store_true", help="诊断用：关闭所有惩罚项")
+parser.add_argument("--resume", type=str, default=None, help="从 checkpoint 续训")
+parser.add_argument("--rew_head_level", type=float, default=None)
+parser.add_argument("--rew_action_rate", type=float, default=None)
+parser.add_argument("--rew_joint_vel", type=float, default=None)
 parser.add_argument("--video", action="store_true", default=False)
 parser.add_argument("--video_length", type=int, default=200)
 parser.add_argument("--video_interval", type=int, default=2000)
@@ -72,6 +78,19 @@ def main() -> None:
         env_cfg, env_cls, agent_cls = WorkmateReachEnvCfg(), WorkmateReachEnv, WorkmateReachPPORunnerCfg
     env_cfg.scene.num_envs = args_cli.num_envs
     env_cfg.seed = args_cli.seed
+    if args_cli.fixed_height is not None and args_cli.task == "height":
+        env_cfg.fixed_height = args_cli.fixed_height
+    if args_cli.zero_penalties and args_cli.task == "height":
+        env_cfg.rew_action_rate = 0.0
+        env_cfg.rew_joint_vel = 0.0
+        env_cfg.rew_head_level = 0.0
+    if args_cli.task == "height":
+        if args_cli.rew_head_level is not None:
+            env_cfg.rew_head_level = args_cli.rew_head_level
+        if args_cli.rew_action_rate is not None:
+            env_cfg.rew_action_rate = args_cli.rew_action_rate
+        if args_cli.rew_joint_vel is not None:
+            env_cfg.rew_joint_vel = args_cli.rew_joint_vel
 
     agent_cfg = agent_cls()
     agent_cfg.max_iterations = args_cli.max_iterations
@@ -105,6 +124,9 @@ def main() -> None:
     dump_yaml(os.path.join(log_dir, "params", "agent.yaml"), agent_cfg)
 
     runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=log_dir, device=agent_cfg.device)
+    if args_cli.resume:
+        runner.load(args_cli.resume)
+        print(f"[INFO] resumed from {args_cli.resume}")
     t0 = time.time()
     runner.learn(num_learning_iterations=agent_cfg.max_iterations, init_at_random_ep_len=True)
     print(f"[INFO] 训练结束，用时 {time.time() - t0:.1f}s")
