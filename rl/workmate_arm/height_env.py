@@ -12,15 +12,18 @@ from .reach_env import WorkmateReachEnv, WorkmateReachEnvCfg
 
 @configclass
 class WorkmateHeightEnvCfg(WorkmateReachEnvCfg):
-    # 目标：竖直线 x=-0.18, y=0，高度每局随机（对应 /target_altitude 0-0.19m）
-    line_x = -0.18
+    # 目标：前侧竖直线 x=+0.18, y=0，高度每局随机（对应 /target_altitude 0-0.19m）
+    line_x = 0.18
     height_range = (0.10, 0.29)
     hold_dist = 0.01
     rew_hold = 0.5
     rew_success = 0.0
     rew_action_rate = -0.5
     rew_joint_vel = -0.01
-    joint_action_limit = (0.3, 1.5, 1.5, 1.5)
+    # 前侧折叠支路：动作中心/范围由几何分析确定（q4=-(q2+q3) 覆盖 -0.6..-2.9）
+    joint_action_offset = (0.0, 2.1, -0.35, -1.8)
+    joint_action_limit = (0.3, 0.65, 0.65, 1.2)
+    reset_q23_max = 2.9
 
 
 class WorkmateHeightEnv(WorkmateReachEnv):

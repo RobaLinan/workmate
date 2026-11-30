@@ -89,8 +89,10 @@ class WorkmateReachEnvCfg(DirectRLEnvCfg):
         num_envs=64, env_spacing=2.0, replicate_physics=True, clone_in_fabric=True
     )
 
-    # 动作范围：joint1 全向转动，其余在 URDF 限位内收一点
+    # 动作范围：q_target = offset + a * limit
     joint_action_limit = JOINT_LIMIT
+    joint_action_offset = (0.0, 0.0, 0.0, 0.0)
+    reset_q23_max = 1.35
     # 目标从"头部水平可达"的构型空间采样（FK 生成），保证任务本身可行
     success_dist = 0.02
     rew_success = 4.0
@@ -107,6 +109,7 @@ class WorkmateReachEnv(DirectRLEnv):
         if list(joint_names) != list(JOINT_NAMES):
             raise RuntimeError(f"关节顺序不符: {joint_names}")
         self._limit_half = torch.tensor(self.cfg.joint_action_limit, device=self.device)
+        self._limit_mid = torch.tensor(self.cfg.joint_action_offset, device=self.device)
         self._target_pos = torch.zeros(self.num_envs, 3, device=self.device)
         self._actions = torch.zeros(self.num_envs, 4, device=self.device)
         self._prev_actions = torch.zeros(self.num_envs, 4, device=self.device)
@@ -140,7 +143,7 @@ class WorkmateReachEnv(DirectRLEnv):
 
     def _pre_physics_step(self, actions: torch.Tensor) -> None:
         self._actions = torch.clamp(actions, -1.0, 1.0)
-        self._joint_targets = self._actions * self._limit_half
+        self._joint_targets = self._limit_mid + self._actions * self._limit_half
 
     def _apply_action(self) -> None:
         self.robot.set_joint_position_target(self._joint_targets, joint_ids=self._joint_ids)
@@ -181,13 +184,19 @@ class WorkmateReachEnv(DirectRLEnv):
         return target
 
     def _sample_level_configs(self, n: int) -> torch.Tensor:
-        """采样头部水平（q4=-(q2+q3)）且 |q2+q3| 在限位内的关节构型。"""
-        lim = self._limit_half
-        q1 = sample_uniform(-0.9, 0.9, (n,), self.device) * lim[0]
-        q3 = sample_uniform(-0.9, 0.9, (n,), self.device) * lim[2]
-        lo = torch.clamp(-0.9 * lim[1] - q3, min=-0.9 * lim[1])
-        hi = torch.clamp(0.9 * lim[1] - q3, max=0.9 * lim[1])
-        q2 = lo + (hi - lo) * torch.rand(n, device=self.device)
+        """在动作中心附近采样头部水平（q4=-(q2+q3)）的构型。"""
+        lim, mid = self._limit_half, self._limit_mid
+        r = lambda: sample_uniform(-0.9, 0.9, (n,), self.device)  # noqa: E731
+        q1 = mid[0] + r() * lim[0]
+        q2 = mid[1] + r() * lim[1]
+        q3 = mid[2] + r() * lim[2]
+        for _ in range(10):
+            bad = (q2 + q3).abs() > self.cfg.reset_q23_max
+            if not bad.any():
+                break
+            m = int(bad.sum())
+            q2[bad] = mid[1] + sample_uniform(-0.9, 0.9, (m,), self.device) * lim[1]
+            q3[bad] = mid[2] + sample_uniform(-0.9, 0.9, (m,), self.device) * lim[2]
         return torch.stack((q1, q2, q3, -(q2 + q3)), dim=-1)
 
     def _reset_idx(self, env_ids: Sequence[int] | None):
