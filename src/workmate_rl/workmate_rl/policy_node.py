@@ -36,11 +36,19 @@ class PolicyNode(Node):
         self.declare_parameter("model_path", "")
         self.declare_parameter("rate_hz", 20.0)
         self.declare_parameter("initial_alt", 0.10)
+        self.declare_parameter("cmd_rate_hz", 10.0)
+        self.declare_parameter("max_delta", 0.1)
+        self.declare_parameter("move_time_ms", 100.0)
+        self.declare_parameter("hold_eps", 0.01)
         self.mode = self.get_parameter("mode").value
         if self.mode not in ("sim", "dry_run", "run", "gazebo"):
             raise ValueError(f"未知 mode: {self.mode}")
         self.dt = 1.0 / float(self.get_parameter("rate_hz").value)
         self.sub_div = max(1, int(round(self.dt / 0.005)))
+        self.cmd_div = max(1, int(round(1.0 / (float(self.get_parameter("cmd_rate_hz").value) * self.dt))))
+        self.max_delta = float(self.get_parameter("max_delta").value)
+        self.move_time_ms = float(self.get_parameter("move_time_ms").value)
+        self.hold_eps = float(self.get_parameter("hold_eps").value)
 
         model_path = self.get_parameter("model_path").value
         if not model_path:
@@ -84,7 +92,7 @@ class PolicyNode(Node):
             self.cmd_pubs = [self.create_publisher(Float32, f"/cmd/joint{i + 1}", 10) for i in range(4)]
             self.time_pub = self.create_publisher(Float32, "/cmd/move_time", 10)
             msg = Float32()
-            msg.data = 200.0
+            msg.data = self.move_time_ms
             self.time_pub.publish(msg)
 
         self._alt_sub = self.create_subscription(Float32, "/target_altitude", self._alt_cb, 10)
@@ -163,11 +171,11 @@ class PolicyNode(Node):
         cand = self.action_offset + self.a_filt * self.action_limit
         if self.q_cmd is None:
             self.q_cmd = self.q.copy()
-        if self.cmd_tick % 4 == 0:
+        if self.cmd_tick % self.cmd_div == 0:
             ee_now = forward_kinematics(self.q)
             z_err = abs(float(ee_now[2] - target[2]))
-            if z_err > 0.01:  # 保持区：误差 <1cm 时冻结指令
-                delta = np.clip(cand - self.q_cmd, -0.03, 0.03)
+            if z_err > self.hold_eps:  # 保持区：误差小于阈值时冻结指令
+                delta = np.clip(cand - self.q_cmd, -self.max_delta, self.max_delta)
                 self.q_cmd = self.q_cmd + delta
         self.q_target = self.q_cmd
         self.q_cmd = self.q_target.copy()
@@ -181,7 +189,7 @@ class PolicyNode(Node):
             self.pub_js.publish(msg)
         elif self.mode in ("run", "gazebo"):
             # 安全层：单步限速 0.1 rad + 头部俯仰保护 ±0.3 rad
-            q_safe = self.q + np.clip(self.q_target - self.q, -0.03, 0.03)
+            q_safe = self.q + np.clip(self.q_target - self.q, -self.max_delta, self.max_delta)
             pitch_safe = float(q_safe[1] + q_safe[2] + q_safe[3])
             if self.target_mode == "line" and abs(pitch_safe) > 0.3:
                 q_safe[3] = -(q_safe[1] + q_safe[2])
