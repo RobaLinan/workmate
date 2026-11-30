@@ -112,6 +112,8 @@ def main() -> None:
     zerr_ss = intol_ss = ss_count = 0
     q_sum = torch.zeros(4, device=env.device)
     err_sum = torch.zeros(3, device=env.device)
+    stat = torch.zeros(6, device=env.device)
+    stat_n = 0
     with torch.inference_mode():
         for step_i in range(args_cli.steps):
             q_before = robot.data.joint_pos.clone()
@@ -135,6 +137,10 @@ def main() -> None:
             q = robot.data.joint_pos
             q_sum += q.mean(dim=0)
             err_sum += (ee - raw_env._target_pos).abs().mean(dim=0)
+            tz = raw_env._target_pos[:, 2]
+            ez = ee[:, 2]
+            stat += torch.stack((tz.sum(), ez.sum(), (tz * ez).sum(), (tz ** 2).sum(), (ez ** 2).sum(), (ez - tz).sum()))
+            stat_n += tz.numel()
             pitch = (q[:, 1] + q[:, 2] + q[:, 3]).abs()
             pitch_sum += float(pitch.mean())
             pitch_max = max(pitch_max, float(pitch.max()))
@@ -149,6 +155,12 @@ def main() -> None:
     print(f"[eval] mean reward/step = {rew_sum / args_cli.steps:.3f}")
     print(f"[eval] mean q = {[round(float(v), 3) for v in (q_sum / args_cli.steps).tolist()]}")
     print(f"[eval] mean |ee-target| xyz = {[round(float(v), 3) for v in (err_sum / args_cli.steps).tolist()]}")
+    if stat_n:
+        t_m, e_m, te, t2, e2, de = (stat / stat_n).tolist()
+        vt = t2 - t_m * t_m
+        ve = e2 - e_m * e_m
+        corr = (te - t_m * e_m) / max((vt * ve) ** 0.5, 1e-9)
+        print(f"[eval] target_z mean={t_m:.3f} std={vt**0.5:.3f} | ee_z mean={e_m:.3f} std={ve**0.5:.3f} | corr={corr:.2f} | mean(ee_z-tgt_z)={de:.3f}")
     if args_cli.task == "height":
         print(f"[eval] mean |z-h| = {zerr_sum / args_cli.steps:.4f} m, in-tolerance fraction = {intol_sum / args_cli.steps:.1%}")
         if ss_count:

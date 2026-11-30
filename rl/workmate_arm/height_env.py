@@ -7,6 +7,7 @@ import torch
 from isaaclab.utils import configclass
 from isaaclab.utils.math import sample_uniform
 
+from .kinematics import forward_kinematics
 from .reach_env import WorkmateReachEnv, WorkmateReachEnvCfg
 
 
@@ -28,6 +29,31 @@ class WorkmateHeightEnvCfg(WorkmateReachEnvCfg):
 
 class WorkmateHeightEnv(WorkmateReachEnv):
     cfg: WorkmateHeightEnvCfg
+
+    def _sample_level_configs(self, n: int) -> torch.Tensor:
+        """近线重置：末端落在 x=line_x ±2cm 的竖直线上，高度随机。"""
+        lim, mid = self._limit_half, self._limit_mid
+        q = mid.repeat(n, 1).clone()
+        pending = torch.arange(n, device=self.device)
+        for _ in range(20):
+            m = pending.numel()
+            if m == 0:
+                break
+            q1 = mid[0] + sample_uniform(-0.3, 0.3, (m,), self.device) * lim[0]
+            q2 = mid[1] + sample_uniform(-0.9, 0.9, (m,), self.device) * lim[1]
+            q3 = mid[2] + sample_uniform(-0.9, 0.9, (m,), self.device) * lim[2]
+            cand = torch.stack((q1, q2, q3, -(q2 + q3)), dim=-1)
+            ee = forward_kinematics(cand)
+            ok = (
+                ((ee[:, 0] - self.cfg.line_x).abs() < 0.02)
+                & (ee[:, 1].abs() < 0.02)
+                & (ee[:, 2] > 0.08)
+                & (ee[:, 2] < 0.31)
+                & ((q2 + q3).abs() < self.cfg.reset_q23_max)
+            )
+            q[pending[ok]] = cand[ok]
+            pending = pending[~ok]
+        return q
 
     def _sample_targets(self, n: int, ee0: torch.Tensor) -> torch.Tensor:
         h = sample_uniform(*self.cfg.height_range, (n,), self.device)
