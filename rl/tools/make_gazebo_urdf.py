@@ -13,17 +13,14 @@ args = p.parse_args()
 tree = ET.parse(args.src)
 root = tree.getroot()
 
-world = ET.Element("link", {"name": "world"})
-root.insert(0, world)
-fixed = ET.SubElement(root, "joint", {"name": "base_fixed", "type": "fixed"})
-ET.SubElement(fixed, "parent", {"link": "world"})
-ET.SubElement(fixed, "child", {"link": "base_link"})
-
 for joint in root.findall("joint"):
     limit = joint.find("limit")
     if limit is not None and joint.get("type") == "revolute":
         limit.set("lower", "-3.14")
         limit.set("upper", "3.14")
+
+gazebo_static = ET.SubElement(root, "gazebo")
+ET.SubElement(gazebo_static, "static").text = "true"
 
 gazebo = ET.SubElement(root, "gazebo")
 js = ET.SubElement(
@@ -34,6 +31,8 @@ js = ET.SubElement(
 ros = ET.SubElement(js, "ros")
 ET.SubElement(ros, "remapping").text = "~/out:=joint_states"
 ET.SubElement(js, "update_rate").text = "50"
+for i in range(1, 5):
+    ET.SubElement(js, "joint_name").text = f"joint{i}"
 
 gazebo2 = ET.SubElement(root, "gazebo")
 jpt = ET.SubElement(

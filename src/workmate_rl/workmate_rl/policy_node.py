@@ -140,6 +140,7 @@ class PolicyNode(Node):
             if self.mode == "gazebo":
                 traj = JointTrajectory()
                 traj.header.stamp = self.get_clock().now().to_msg()
+                traj.header.frame_id = "base_link"
                 traj.joint_names = list(self.joint_names)
                 pt = JointTrajectoryPoint()
                 pt.positions = [float(v) for v in q_safe]
