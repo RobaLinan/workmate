@@ -21,7 +21,7 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from .kinematics import forward_kinematics
 
-ALT_MIN = 0.0
+ALT_MIN = 0.01  # 硬件下限：0.0 位姿在实物上会自碰
 ALT_MAX = 0.19
 VMAX = 2.0  # rad/s，与训练时的 velocity_limit 一致
 INERTIA = np.array([0.005, 0.002, 0.0005, 0.00005], dtype=np.float32)
@@ -62,6 +62,7 @@ class PolicyNode(Node):
 
         self.alt = 0.10
         self.a_filt = np.zeros(4, dtype=np.float32)
+        self.q_cmd = None
         self.q = None
         self.qd = np.zeros(4, dtype=np.float32)
         if self.mode == "sim":
@@ -91,7 +92,11 @@ class PolicyNode(Node):
 
     def _alt_cb(self, msg: Float32) -> None:
         self.alt = float(np.clip(msg.data, ALT_MIN, ALT_MAX))
-        self.get_logger().info(f"altitude -> {self.alt:.3f} (z={self.alt_z0 + self.alt:.3f})")
+        if self.target_mode == "height_ik":
+            z_show = float(forward_kinematics(self._ik_height(self.alt))[2])
+        else:
+            z_show = self.alt_z0 + self.alt
+        self.get_logger().info(f"altitude -> {self.alt:.3f} (target z={z_show:.3f})")
 
     def _js_cb(self, msg: JointState) -> None:
         pos = dict(zip(msg.name, msg.position))
@@ -151,9 +156,13 @@ class PolicyNode(Node):
             return
 
         a, ee, target = self._infer()
-        # 部署安全层：动作低通（0.7/0.3），抑制低目标处的 bang-bang 循环
-        self.a_filt = 0.7 * self.a_filt + 0.3 * np.clip(a, -1.0, 1.0)
+        # 部署安全层：动作低通（0.5/0.5）+ 每拍斜率限幅，抑制关节抖动
+        self.a_filt = 0.5 * self.a_filt + 0.5 * np.clip(a, -1.0, 1.0)
         self.q_target = self.action_offset + self.a_filt * self.action_limit
+        if self.q_cmd is None:
+            self.q_cmd = self.q.copy()
+        self.q_target = self.q_cmd + np.clip(self.q_target - self.q_cmd, -0.05, 0.05)
+        self.q_cmd = self.q_target.copy()
 
         if self.mode == "sim":
             msg = JointState()

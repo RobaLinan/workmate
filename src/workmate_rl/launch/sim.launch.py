@@ -10,6 +10,7 @@ def generate_launch_description() -> LaunchDescription:
     urdf_path = os.path.join(desc_dir, "urdf", "workmate_4axis_final.urdf")
     with open(urdf_path, "r", encoding="utf-8") as f:
         robot_description = f.read()
+    robot_description = robot_description.replace("package://workmate_description/", "file://" + desc_dir + "/")
 
     rviz_cfg = os.path.join(get_package_share_directory("workmate_rl"), "rviz", "workmate.rviz")
 
