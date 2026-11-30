@@ -39,3 +39,18 @@ class WorkmateReachPPORunnerCfg(RslRlOnPolicyRunnerCfg):
 @configclass
 class WorkmateHeightPPORunnerCfg(WorkmateReachPPORunnerCfg):
     experiment_name = "workmate_height"
+    # 前侧任务动作饱和会导致 KL 变小，adaptive 调度会把 lr 放大到 1e-2 导致发散，改用固定 lr
+    algorithm = RslRlPpoAlgorithmCfg(
+        value_loss_coef=1.0,
+        use_clipped_value_loss=True,
+        clip_param=0.2,
+        entropy_coef=0.005,
+        num_learning_epochs=5,
+        num_mini_batches=4,
+        learning_rate=3.0e-4,
+        schedule="fixed",
+        gamma=0.99,
+        lam=0.95,
+        desired_kl=0.01,
+        max_grad_norm=1.0,
+    )

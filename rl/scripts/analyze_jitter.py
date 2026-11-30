@@ -111,6 +111,12 @@ def main() -> None:
             f"{zc_per_s[i]:7.2f} {peak_hz[i]:8.2f} {hf_ratio[i]:7.1%}"
         )
     print("[jit] dA_rms=动作步间变化RMS(归一化动作), qd=关节速度rad/s, rev/s=速度方向反转次数/秒")
+    amax = A[sl].abs().max(0).values
+    print(f"[jit] max|a| = {[round(float(v),2) for v in amax]}")
+    dA_all = (A[1:] - A[:-1]).abs().max(1).values
+    top = torch.topk(dA_all, 3).indices.tolist()
+    for idx in sorted(top):
+        print(f"[jit] jump at step {idx}: a={[round(float(v),2) for v in A[idx]]} -> {[round(float(v),2) for v in A[idx+1]]}")
     close_app(simulation_app)
 
 
