@@ -187,7 +187,16 @@ void joint_commands_callback(const void * msgin) {
         for (int i = 0; i < 4; i++) {
             angles[i] = msg->position.data[i];
         }
-        
-        busServoDriver.setAllServoAngles(angles);
+
+        // ROS 下发的 move_time 单位是毫秒（bridge 写入 velocity[0]），
+        // 换算为总线协议的时间单位后下发
+        int move_units = BUS_SERVO_MOVE_TIME_MS;
+        if (msg->velocity.size > 0) {
+            float ms = (float)msg->velocity.data[0];
+            move_units = (int)(ms / BUS_SERVO_TIME_UNIT_MS + 0.5f);
+            if (move_units < 1) move_units = 1;
+            if (move_units > 30000) move_units = 30000;
+        }
+        busServoDriver.setAllServoAngles(angles, move_units);
     }
 }
