@@ -72,6 +72,7 @@ class PolicyNode(Node):
         self.alt = float(np.clip(self.get_parameter("initial_alt").value, ALT_MIN, ALT_MAX))
         self.a_filt = np.zeros(4, dtype=np.float32)
         self.q_cmd = None
+        self._last_pub = None
         self.cmd_tick = 0
         self.q = None
         self.qd = np.zeros(4, dtype=np.float32)
@@ -195,28 +196,35 @@ class PolicyNode(Node):
             msg.velocity = self.qd.tolist()
             self.pub_js.publish(msg)
         elif self.mode in ("run", "gazebo"):
-            # 直接下发 q_target：q_cmd 本身每拍限速 max_delta，无需再锚定实测位置。
-            # 锚定实测会把指令速率压到反馈环往返时间（实测 ~0.3s/步），造成低频顿挫。
+            # 真机链路的遥测是"空闲才回读"（命令流一断才刷新位置），因此指令按
+            # cmd_rate_hz 节拍发布，并在保持区（目标不变）静默，让固件回读的真实
+            # 位置能刷新上来；q_cmd 本身每拍限速 max_delta。
             q_safe = self.q_target.copy()
             pitch_safe = float(q_safe[1] + q_safe[2] + q_safe[3])
             if self.target_mode == "line" and abs(pitch_safe) > 0.3:
                 q_safe[3] = -(q_safe[1] + q_safe[2])
-            if self.mode == "gazebo":
-                traj = JointTrajectory()
-                traj.header.stamp = self.get_clock().now().to_msg()
-                traj.header.frame_id = "base_link"
-                traj.joint_names = list(self.joint_names)
-                pt = JointTrajectoryPoint()
-                pt.positions = [float(v) for v in q_safe]
-                pt.time_from_start.sec = 0
-                pt.time_from_start.nanosec = 50_000_000
-                traj.points = [pt]
-                self.cmd_pub.publish(traj)
-            else:
-                for i, pub in enumerate(self.cmd_pubs):
-                    msg = Float32()
-                    msg.data = float(q_safe[i])
-                    pub.publish(msg)
+            changed = (
+                self._last_pub is None
+                or float(np.max(np.abs(q_safe - self._last_pub))) > 1e-3
+            )
+            if self.cmd_tick % self.cmd_div == 0 and changed:
+                self._last_pub = q_safe.copy()
+                if self.mode == "gazebo":
+                    traj = JointTrajectory()
+                    traj.header.stamp = self.get_clock().now().to_msg()
+                    traj.header.frame_id = "base_link"
+                    traj.joint_names = list(self.joint_names)
+                    pt = JointTrajectoryPoint()
+                    pt.positions = [float(v) for v in q_safe]
+                    pt.time_from_start.sec = 0
+                    pt.time_from_start.nanosec = 50_000_000
+                    traj.points = [pt]
+                    self.cmd_pub.publish(traj)
+                else:
+                    for i, pub in enumerate(self.cmd_pubs):
+                        msg = Float32()
+                        msg.data = float(q_safe[i])
+                        pub.publish(msg)
 
         if self.mode in ("run", "gazebo") and self.tick % 20 == 0:
             tmsg = Float32()
