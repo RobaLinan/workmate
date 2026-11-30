@@ -1,6 +1,6 @@
 """高度保持策略节点：ONNX 推理 + 三种模式（sim / dry_run / run）。
 
-sim:     内部运动学伺服模型，发布 /joint_states，供 RViz 可视化
+sim:     200Hz 连续伺服模型，20Hz 推理，发布 /joint_states，供 RViz 可视化
 dry_run: 订阅真机 /joint_states，只推理和打印，不发布指令
 run:     订阅真机 /joint_states，发布 /cmd/joint1..4（请先 dry_run 验证）
 """
@@ -20,10 +20,12 @@ from std_msgs.msg import Float32
 
 from .kinematics import forward_kinematics
 
-ALT_Z0 = 0.10  # /target_altitude=0 -> 末端 z=0.10m
-ALT_MAX = 0.19  # /target_altitude=0.19 -> 末端 z=0.29m
-TARGET_X = -0.18
+ALT_MIN = 0.03  # z=0.13：验证过的下边界（更低会进入极限环）
+ALT_MAX = 0.19
 VMAX = 2.0  # rad/s，与训练时的 velocity_limit 一致
+INERTIA = np.array([0.005, 0.002, 0.0005, 0.00005], dtype=np.float32)
+EFFORT = np.array([3.1, 7.5, 2.6, 1.1], dtype=np.float32)
+KP, KD = 40.0, 2.0  # 与 Isaac 训练时一致的伺服增益
 
 
 class PolicyNode(Node):
@@ -36,6 +38,7 @@ class PolicyNode(Node):
         if self.mode not in ("sim", "dry_run", "run"):
             raise ValueError(f"未知 mode: {self.mode}")
         self.dt = 1.0 / float(self.get_parameter("rate_hz").value)
+        self.sub_div = max(1, int(round(self.dt / 0.005)))
 
         model_path = self.get_parameter("model_path").value
         if not model_path:
@@ -46,21 +49,25 @@ class PolicyNode(Node):
         self.joint_names = list(meta["joint_names"])
         self.action_limit = np.asarray(meta["action_limit"], dtype=np.float32)
         self.action_offset = np.asarray(meta.get("action_offset", [0.0] * 4), dtype=np.float32)
+        self.target_x = float(meta.get("target_x", 0.18))
+        self.alt_z0 = float(meta.get("alt_z0", 0.10))
         self.session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
-        self.get_logger().info(f"model={model_path} mode={self.mode} rate={1.0 / self.dt:.1f}Hz")
+        self.get_logger().info(
+            f"model={model_path} mode={self.mode} rate={1.0 / self.dt:.1f}Hz "
+            f"target_x={self.target_x:.2f} alt_z0={self.alt_z0:.2f}"
+        )
 
         self.alt = 0.10
+        self.a_filt = np.zeros(4, dtype=np.float32)
         self.q = None
         self.qd = np.zeros(4, dtype=np.float32)
         if self.mode == "sim":
-            # 从验证过的近线构型出发，避开策略的局部坏区
             self.q = self.action_offset.copy()
-            self.q[1] -= 0.35
-            self.q[2] += 0.15
             self.q[3] = -(self.q[1] + self.q[2])
-            self.qd = np.zeros(4, dtype=np.float32)
+            self.q_target = self.q.copy()
             self.pub_js = self.create_publisher(JointState, "/joint_states", 10)
         else:
+            self.q_target = np.zeros(4, dtype=np.float32)
             self._js_sub = self.create_subscription(JointState, "/joint_states", self._js_cb, 10)
         if self.mode == "run":
             self.cmd_pubs = [self.create_publisher(Float32, f"/cmd/joint{i + 1}", 10) for i in range(4)]
@@ -71,11 +78,12 @@ class PolicyNode(Node):
 
         self._alt_sub = self.create_subscription(Float32, "/target_altitude", self._alt_cb, 10)
         self.tick = 0
-        self._timer = self.create_timer(self.dt, self._step)
+        self.sub_step = 0
+        self._timer = self.create_timer(0.005, self._substep)
 
     def _alt_cb(self, msg: Float32) -> None:
-        self.alt = float(np.clip(msg.data, 0.0, ALT_MAX))
-        self.get_logger().info(f"altitude -> {self.alt:.3f} (z={ALT_Z0 + self.alt:.3f})")
+        self.alt = float(np.clip(msg.data, ALT_MIN, ALT_MAX))
+        self.get_logger().info(f"altitude -> {self.alt:.3f} (z={self.alt_z0 + self.alt:.3f})")
 
     def _js_cb(self, msg: JointState) -> None:
         pos = dict(zip(msg.name, msg.position))
@@ -85,26 +93,35 @@ class PolicyNode(Node):
             if all(n in vel for n in self.joint_names):
                 self.qd = np.array([vel[n] for n in self.joint_names], dtype=np.float32)
 
-    def _target(self) -> np.ndarray:
-        return np.array([TARGET_X, 0.0, ALT_Z0 + self.alt], dtype=np.float32)
-
     def _infer(self):
-        target = self._target()
+        target = np.array([self.target_x, 0.0, self.alt_z0 + self.alt], dtype=np.float32)
         ee = forward_kinematics(self.q)
         obs = np.concatenate([self.q, self.qd, ee, target]).astype(np.float32)[None]
         a = self.session.run(None, {"obs": obs})[0][0]
         return a.astype(np.float32), ee, target
 
-    def _step(self) -> None:
+    def _substep(self) -> None:
         if self.q is None:
             return
-        a, ee, target = self._infer()
-        q_target = self.action_offset + np.clip(a, -1.0, 1.0) * self.action_limit
+        self.sub_step += 1
 
         if self.mode == "sim":
-            step = np.clip(q_target - self.q, -VMAX * self.dt, VMAX * self.dt)
-            self.q = self.q + step
-            self.qd = step / self.dt
+            # PD + 力矩饱和 + 速度限幅，复现 Isaac 伺服行为（含稳态下垂）
+            for _ in range(10):
+                dtp = 0.0005
+                torque = np.clip(KP * (self.q_target - self.q) - KD * self.qd, -EFFORT, EFFORT)
+                self.qd = np.clip(self.qd + torque / INERTIA * dtp, -VMAX, VMAX)
+                self.q = self.q + self.qd * dtp
+
+        if self.sub_step % self.sub_div != 0:
+            return
+
+        a, ee, target = self._infer()
+        # 部署安全层：动作低通（0.7/0.3），抑制低目标处的 bang-bang 循环
+        self.a_filt = 0.7 * self.a_filt + 0.3 * np.clip(a, -1.0, 1.0)
+        self.q_target = self.action_offset + self.a_filt * self.action_limit
+
+        if self.mode == "sim":
             msg = JointState()
             msg.header.stamp = self.get_clock().now().to_msg()
             msg.name = list(self.joint_names)
@@ -113,13 +130,13 @@ class PolicyNode(Node):
             self.pub_js.publish(msg)
         elif self.mode == "run":
             # 安全层：单步限速 0.1 rad + 头部俯仰保护 ±0.3 rad
-            q_target = self.q + np.clip(q_target - self.q, -0.1, 0.1)
-            pitch_t = float(q_target[1] + q_target[2] + q_target[3])
-            if abs(pitch_t) > 0.3:
-                q_target[3] = -(q_target[1] + q_target[2])
+            q_safe = self.q + np.clip(self.q_target - self.q, -0.1, 0.1)
+            pitch_safe = float(q_safe[1] + q_safe[2] + q_safe[3])
+            if abs(pitch_safe) > 0.3:
+                q_safe[3] = -(q_safe[1] + q_safe[2])
             for i, pub in enumerate(self.cmd_pubs):
                 msg = Float32()
-                msg.data = float(q_target[i])
+                msg.data = float(q_safe[i])
                 pub.publish(msg)
 
         self.tick += 1

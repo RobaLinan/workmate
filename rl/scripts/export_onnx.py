@@ -114,6 +114,8 @@ def main() -> None:
         "joint_names": list(JOINT_NAMES),
         "action_limit": list(env_cfg.joint_action_limit),
         "action_offset": list(env_cfg.joint_action_offset),
+        "target_x": float(getattr(env_cfg, "line_x", 0.18)),
+        "alt_z0": 0.10,
         "obs_layout": ["joint_pos(4)", "joint_vel(4)", "ee_pos(3)", "target_pos(3)"],
         "note": "policy 输出归一化动作 a∈[-1,1]；关节目标 = action_offset + a * action_limit（URDF 帧）",
     }
