@@ -36,9 +36,9 @@ class PolicyNode(Node):
         self.declare_parameter("model_path", "")
         self.declare_parameter("rate_hz", 20.0)
         self.declare_parameter("initial_alt", 0.10)
-        self.declare_parameter("cmd_rate_hz", 20.0)
-        self.declare_parameter("max_delta", 0.05)
-        self.declare_parameter("move_time_ms", 50.0)
+        self.declare_parameter("cmd_rate_hz", 4.0)
+        self.declare_parameter("max_delta", 0.25)
+        self.declare_parameter("move_time_ms", 250.0)
         self.declare_parameter("hold_eps", 0.01)
         self.mode = self.get_parameter("mode").value
         if self.mode not in ("sim", "dry_run", "run", "gazebo"):
