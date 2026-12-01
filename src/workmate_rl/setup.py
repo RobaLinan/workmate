@@ -21,6 +21,8 @@ setup(
                 "models/workmate_height_safe.json",
                 "models/workmate_height_servo1.onnx",
                 "models/workmate_height_servo1.json",
+                "models/workmate_height_lesson.onnx",
+                "models/workmate_height_lesson.json",
             ],
         ),
     ],
