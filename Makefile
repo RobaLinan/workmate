@@ -6,8 +6,12 @@ TASK       := gaze
 RUN        := gaze_v4
 ITER       := 600
 MODEL_NAME := workmate_$(TASK)_$(RUN)
+BOX        := ros2-humble
+SIM_ARGS   :=
 
-.PHONY: sync train eval deploy rundemo run sim
+.PHONY: sync train eval deploy rundemo run sim simgaze
+
+MODEL_PATH ?= $(abspath $(RL_DIR)/exports/$(MODEL_NAME).onnx)
 
 # 1. 只把 rl/ 同步到训练机的 ~/workmate_rl/（跳过大日志、旧导出和缓存）
 sync:
@@ -50,9 +54,18 @@ rundemo:
 run:
 	ssh -t $(BOT_HOST) "python3 ~/workmate_ws/models/run_gaze.py --model ~/workmate_ws/models/$(MODEL_NAME).onnx"
 
-# 6. 在本地 distrobox (ros2-humble) 中启动 RViz 仿真
+# 6. 在本地 distrobox (ros2-humble) 中启动 RViz 仿真（height 策略）
 sim:
 	distrobox enter $(BOX) -- bash -lc "\
 		source /opt/ros/humble/setup.bash && \
 		source install/setup.bash && \
 		ros2 launch workmate_rl sim.launch.py $(SIM_ARGS)"
+
+# 7. 本地 RViz 仿真 gaze 策略（run_gaze --sim，自动 8 字目标）
+# 模型默认取 rl/exports/$(MODEL_NAME).onnx；不存在时可覆盖：
+#   make simgaze MODEL_PATH=$(RL_DIR)/exports/workmate_gaze_v3.onnx
+simgaze:
+	distrobox enter $(BOX) -- bash -lc "\
+		source /opt/ros/humble/setup.bash && \
+		source install/setup.bash && \
+		ros2 launch workmate_rl sim.launch.py gaze:=true model:=$(MODEL_PATH)"

@@ -40,7 +40,7 @@ def fk_pose(q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 class GazePolicyNode(Node):
-    def __init__(self, model_path: str, demo: bool, move_time_ms: float, j4_bias: float):
+    def __init__(self, model_path: str, demo: bool, move_time_ms: float, j4_bias: float, sim: bool = False):
         super().__init__("workmate_gaze_node")
         mp = pathlib.Path(model_path)
         meta = json.loads(mp.with_suffix(".json").read_text())
@@ -57,6 +57,7 @@ class GazePolicyNode(Node):
 
         self.sess = ort.InferenceSession(str(mp), providers=["CPUExecutionProvider"])
         self.demo = demo
+        self.sim = sim
         self.move_time_ms = float(move_time_ms)
         self.j4_bias = float(j4_bias)
         self.dt = 0.05  # 20 Hz 内部推理，对齐仿真步长
@@ -72,16 +73,24 @@ class GazePolicyNode(Node):
         self.target = np.array([-0.35, 0.0, 0.28], dtype=np.float32)
         self.ext_target_time = 0.0
 
-        self.create_subscription(JointState, "/joint_states", self._on_js, 10)
         self.create_subscription(Point, "/gaze_target", self._on_target, 10)
-        self.pubs = [self.create_publisher(Float32, f"/cmd/{name}", 10) for name in self.joint_names]
-        self.time_pub = self.create_publisher(Float32, "/cmd/move_time", 10)
-        self.time_pub.publish(Float32(data=self.move_time_ms))
+        if self.sim:
+            # 仿真身体：内部积分模拟舵机（限速 2 rad/s），自发布 /joint_states 供 RViz。
+            # 模型坐标系即 URDF 系，无需 j4 零点补偿
+            self.q_est = np.clip(np.array([0.0, 1.25, -0.45, -0.55], dtype=np.float32), self.q_lo, self.q_hi)
+            self.q_meas = self.q_est.copy()
+            self.cmd_target = self.q_est.copy()
+            self.pub_js = self.create_publisher(JointState, "/joint_states", 10)
+        else:
+            self.create_subscription(JointState, "/joint_states", self._on_js, 10)
+            self.pubs = [self.create_publisher(Float32, f"/cmd/{name}", 10) for name in self.joint_names]
+            self.time_pub = self.create_publisher(Float32, "/cmd/move_time", 10)
+            self.time_pub.publish(Float32(data=self.move_time_ms))
 
         self.timer = self.create_timer(self.dt, self._step)
         self.step_count = 0
         self.get_logger().info(
-            f"Loaded {mp.name} | demo={demo} | pub={1.0 / (self.dt * self.pub_div):.1f}Hz "
+            f"Loaded {mp.name} | sim={sim} demo={demo} | pub={1.0 / (self.dt * self.pub_div):.1f}Hz "
             f"move_time={self.move_time_ms:.0f}ms j4_bias={self.j4_bias:+.2f}"
         )
 
@@ -120,11 +129,18 @@ class GazePolicyNode(Node):
         if self.q_est is None or self.cmd_target is None:
             return
 
-        tau = max(self.move_time_ms / 1000.0 * 0.5, 0.05)
-        alpha = self.dt / (tau + self.dt)
-        q_next = self.q_est + alpha * (self.cmd_target - self.q_est)
-        self.qd_est = np.clip((q_next - self.q_est) / self.dt, -2.0, 2.0)
-        self.q_est = q_next
+        if self.sim:
+            # 仿真身体：限速积分逼近指令（与 policy_node 仿真播放一致）
+            step = np.clip(self.cmd_target - self.q_est, -2.0 * self.dt, 2.0 * self.dt)
+            self.q_est = self.q_est + step
+            self.qd_est = step / self.dt
+            self.q_meas = self.q_est.copy()
+        else:
+            tau = max(self.move_time_ms / 1000.0 * 0.5, 0.05)
+            alpha = self.dt / (tau + self.dt)
+            q_next = self.q_est + alpha * (self.cmd_target - self.q_est)
+            self.qd_est = np.clip((q_next - self.q_est) / self.dt, -2.0, 2.0)
+            self.q_est = q_next
 
         tgt = self._get_target()
         ee, rot = fk_pose(self.q_est)
@@ -140,19 +156,27 @@ class GazePolicyNode(Node):
         self.cmd_target = np.clip(self.cmd_target, self.q_lo, self.q_hi)
         self.prev_actions = a
 
-        # 下发前把 j4 零点偏差加回真机坐标系，并做硬件安全限幅
-        real_cmd = self.cmd_target.copy()
-        real_cmd[3] = float(np.clip(real_cmd[3] + self.j4_bias, -0.95, 2.2))
-
-        if self.step_count % self.pub_div == 0:
-            changed = self.last_pub is None or float(np.max(np.abs(real_cmd - self.last_pub))) > 2e-3
-            if changed:
-                self.last_pub = real_cmd.copy()
-                for pub, val in zip(self.pubs, real_cmd):
-                    pub.publish(Float32(data=float(val)))
-
-        if self.step_count % 40 == 0:
-            self.time_pub.publish(Float32(data=self.move_time_ms))
+        if self.sim:
+            msg = JointState()
+            msg.header.stamp = self.get_clock().now().to_msg()
+            msg.name = list(self.joint_names)
+            msg.position = [float(v) for v in self.q_est]
+            msg.velocity = [float(v) for v in self.qd_est]
+            self.pub_js.publish(msg)
+            cmd_show = self.cmd_target
+        else:
+            # 下发前把 j4 零点偏差加回真机坐标系，并做硬件安全限幅
+            real_cmd = self.cmd_target.copy()
+            real_cmd[3] = float(np.clip(real_cmd[3] + self.j4_bias, -0.95, 2.2))
+            if self.step_count % self.pub_div == 0:
+                changed = self.last_pub is None or float(np.max(np.abs(real_cmd - self.last_pub))) > 2e-3
+                if changed:
+                    self.last_pub = real_cmd.copy()
+                    for pub, val in zip(self.pubs, real_cmd):
+                        pub.publish(Float32(data=float(val)))
+            if self.step_count % 40 == 0:
+                self.time_pub.publish(Float32(data=self.move_time_ms))
+            cmd_show = real_cmd
 
         self.step_count += 1
         if self.step_count % 20 == 0:
@@ -160,7 +184,7 @@ class GazePolicyNode(Node):
             dist = float(np.linalg.norm(to_tgt))
             err_deg = math.degrees(math.acos(np.clip(float(np.dot(gaze, to_tgt / max(dist, 1e-4))), -1.0, 1.0)))
             self.get_logger().info(
-                f"tgt=({tgt[0]:+.2f},{tgt[1]:+.2f},{tgt[2]:+.2f}) | err={err_deg:4.1f}deg dist={dist:.2f}m | cmd={[round(float(v), 2) for v in real_cmd]}"
+                f"tgt=({tgt[0]:+.2f},{tgt[1]:+.2f},{tgt[2]:+.2f}) | err={err_deg:4.1f}deg dist={dist:.2f}m | cmd={[round(float(v), 2) for v in cmd_show]}"
             )
 
 
@@ -172,19 +196,22 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default=str(default_model))
     parser.add_argument("--demo", action="store_true", help="启用前方缓慢 8 字移动目标")
+    parser.add_argument("--sim", action="store_true", help="仿真模式：内部运动学身体 + 发布 /joint_states（默认启用 --demo）")
     parser.add_argument("--move-time", type=float, default=200.0, help="舵机运动时间 [ms]")
     parser.add_argument("--j4-bias", type=float, default=0.76, help="真机 j4 平视零点偏移 [rad]")
     args = parser.parse_args()
 
+    model = args.model or str(default_model)
+    demo = args.demo or args.sim
     rclpy.init()
-    node = GazePolicyNode(args.model, args.demo, args.move_time, args.j4_bias)
+    node = GazePolicyNode(model, demo, args.move_time, args.j4_bias, sim=args.sim)
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
