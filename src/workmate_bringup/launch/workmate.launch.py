@@ -168,13 +168,7 @@ def generate_launch_description():
         # 6. 脸
         expression_node,
 
-        #7. 高度控制
-        Node(
-            package='workmate_control',
-            executable='height_ctrl',
-            name='arm_height_ctrl',
-            output = 'screen',
-        ),
+        # 7. 高度控制：height.py 已弃用，改由 workmate_rl/policy_node（run 模式）按需启动
 
         #8. 唤醒词
         Node(
