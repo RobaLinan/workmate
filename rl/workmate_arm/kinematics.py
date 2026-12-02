@@ -37,3 +37,14 @@ def forward_kinematics(q: torch.Tensor) -> torch.Tensor:
         pos = pos + torch.einsum("nij,j->ni", rot, offset_t)
         rot = rot @ _rot(q[:, i], axis)
     return pos
+
+def forward_kinematics_pose(q: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """q: (N, 4) 关节角 [rad] -> (pos (N, 3), rot (N, 3, 3))，link4 原点位置与姿态矩阵。"""
+    n = q.shape[0]
+    rot = torch.eye(3, device=q.device, dtype=q.dtype).expand(n, 3, 3)
+    pos = torch.zeros(n, 3, device=q.device, dtype=q.dtype)
+    for i, (offset, axis) in enumerate(_CHAIN):
+        offset_t = torch.tensor(offset, device=q.device, dtype=q.dtype)
+        pos = pos + torch.einsum("nij,j->ni", rot, offset_t)
+        rot = rot @ _rot(q[:, i], axis)
+    return pos, rot

@@ -104,7 +104,8 @@ class WorkmateHeightEnv(WorkmateReachEnv):
         q = self._joint_pos()
         qd = self.robot.data.joint_vel[:, self._joint_ids]
         pitch = q[:, 1] + q[:, 2] + q[:, 3]
-        action_rate = torch.sum((self._actions - self._prev_actions) ** 2, dim=-1)
+        # action_rate = torch.sum((self._actions - self._prev_actions) ** 2, dim=-1)
+        action_rate = torch.sum(((self._actions - self._prev_actions) * self._limit_half) ** 2, dim=-1)
         self._prev_actions = self._actions.clone()
         if self.cfg.use_height_ik:
             joint_err = torch.sum((q - self._aux_target) ** 2, dim=-1)

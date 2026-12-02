@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 from isaaclab.app import AppLauncher  # noqa: E402
 
 parser = argparse.ArgumentParser(description="Train WorkMate reach with RSL-RL PPO.")
-parser.add_argument("--task", type=str, default="reach", choices=["reach", "height"])
+parser.add_argument("--task", type=str, default="reach", choices=["reach", "height", "gaze"])
 parser.add_argument("--num_envs", type=int, default=2048)
 parser.add_argument("--max_iterations", type=int, default=300)
 parser.add_argument("--seed", type=int, default=42)
@@ -52,9 +52,11 @@ from rsl_rl.runners import OnPolicyRunner  # noqa: E402
 from workmate_arm.agents.rsl_rl_ppo_cfg import (  # noqa: E402
     WorkmateHeightPPORunnerCfg,
     WorkmateReachPPORunnerCfg,
+    WorkmateGazePPORunnerCfg,
 )
 from workmate_arm.height_env import WorkmateHeightEnv, WorkmateHeightEnvCfg  # noqa: E402
 from workmate_arm.reach_env import WorkmateReachEnv, WorkmateReachEnvCfg  # noqa: E402
+from workmate_arm.gaze_env import WorkmateGazeEnv, WorkmateGazeEnvCfg  # 
 
 
 def close_app(app, timeout_s: float = 30.0) -> None:
@@ -74,6 +76,8 @@ def close_app(app, timeout_s: float = 30.0) -> None:
 def main() -> None:
     if args_cli.task == "height":
         env_cfg, env_cls, agent_cls = WorkmateHeightEnvCfg(), WorkmateHeightEnv, WorkmateHeightPPORunnerCfg
+    elif args_cli.task == "gaze":
+        env_cfg, env_cls, agent_cls = WorkmateGazeEnvCfg(), WorkmateGazeEnv, WorkmateGazePPORunnerCfg
     else:
         env_cfg, env_cls, agent_cls = WorkmateReachEnvCfg(), WorkmateReachEnv, WorkmateReachPPORunnerCfg
     env_cfg.scene.num_envs = args_cli.num_envs

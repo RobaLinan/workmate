@@ -54,3 +54,8 @@ class WorkmateHeightPPORunnerCfg(WorkmateReachPPORunnerCfg):
         desired_kl=0.01,
         max_grad_norm=1.0,
     )
+
+@configclass
+class WorkmateGazePPORunnerCfg(WorkmateHeightPPORunnerCfg):
+    max_iterations = 600
+    experiment_name = "workmate_gaze"

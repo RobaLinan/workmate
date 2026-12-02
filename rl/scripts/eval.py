@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from isaaclab.app import AppLauncher  # noqa: E402
 
 parser = argparse.ArgumentParser(description="Evaluate a trained WorkMate reach policy.")
-parser.add_argument("--task", type=str, default="reach", choices=["reach", "height"])
+parser.add_argument("--task", type=str, default="reach", choices=["reach", "height", "gaze"])
 parser.add_argument("--checkpoint", type=str, required=True)
 parser.add_argument("--num_envs", type=int, default=128)
 parser.add_argument("--steps", type=int, default=100)
@@ -41,14 +41,14 @@ import isaaclab.sim as sim_utils  # noqa: E402
 
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper  # noqa: E402
 from rsl_rl.runners import OnPolicyRunner  # noqa: E402
-
 from workmate_arm.agents.rsl_rl_ppo_cfg import (  # noqa: E402
+    WorkmateGazePPORunnerCfg,
     WorkmateHeightPPORunnerCfg,
     WorkmateReachPPORunnerCfg,
 )
+from workmate_arm.gaze_env import WorkmateGazeEnv, WorkmateGazeEnvCfg  # noqa: E402
 from workmate_arm.height_env import WorkmateHeightEnv, WorkmateHeightEnvCfg  # noqa: E402
 from workmate_arm.reach_env import WorkmateReachEnv, WorkmateReachEnvCfg  # noqa: E402
-
 
 def close_app(app, timeout_s: float = 30.0) -> None:
     def _force() -> None:
@@ -67,8 +67,11 @@ def close_app(app, timeout_s: float = 30.0) -> None:
 def main() -> None:
     if args_cli.task == "height":
         env_cfg, env_cls, agent_cls = WorkmateHeightEnvCfg(), WorkmateHeightEnv, WorkmateHeightPPORunnerCfg
+    elif args_cli.task == "gaze":
+        env_cfg, env_cls, agent_cls = WorkmateGazeEnvCfg(), WorkmateGazeEnv, WorkmateGazePPORunnerCfg
     else:
         env_cfg, env_cls, agent_cls = WorkmateReachEnvCfg(), WorkmateReachEnv, WorkmateReachPPORunnerCfg
+
     env_cfg.scene.num_envs = args_cli.num_envs
     env_cfg.seed = args_cli.seed
     if args_cli.fixed_height is not None and args_cli.task == "height":
@@ -87,7 +90,7 @@ def main() -> None:
         import omni.usd
         from pxr import Gf, UsdGeom
 
-        raw_env.sim.set_camera_view(eye=(1.0, 0.8, 0.6), target=(0.0, 0.0, 0.18))
+        raw_env.sim.set_camera_view(eye=(-0.85, 0.75, 0.55) if args_cli.task == "gaze" else (1.0, 0.8, 0.6), target=(0.0, 0.0, 0.18))
         marker_cfg = sim_utils.SphereCfg(
             radius=0.012,
             visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(1.0, 0.1, 0.1)),
@@ -113,6 +116,7 @@ def main() -> None:
     succ_pitch_sum = succ_pitch_max = 0.0
     zerr_sum = intol_sum = 0.0
     zerr_ss = intol_ss = ss_count = 0
+    gaze_deg_sum = dist_sum = 0.0
     q_sum = torch.zeros(4, device=env.device)
     err_sum = torch.zeros(3, device=env.device)
     stat = torch.zeros(6, device=env.device)
@@ -137,6 +141,11 @@ def main() -> None:
                 zerr_ss += float(dz.mean())
                 intol_ss += float((dz < getattr(env_cfg, "hold_dist", 0.01)).float().mean())
                 ss_count += 1
+
+            if args_cli.task == "gaze":
+                gaze_deg_sum += float(raw_env._gaze_angle.mean()) * 180.0 / 3.14159265
+                dist_sum += float(raw_env._dist.mean())
+
             q = robot.data.joint_pos
             q_sum += q.mean(dim=0)
             err_sum += (ee - raw_env._target_pos).abs().mean(dim=0)
@@ -171,7 +180,12 @@ def main() -> None:
                 f"[eval] 稳态（step>={args_cli.settle_steps}）: mean |z-h| = {zerr_ss / ss_count:.4f} m, "
                 f"in-tolerance = {intol_ss / ss_count:.1%}"
             )
-    if successes:
+    if args_cli.task == "gaze":
+        print(
+            f"[eval] mean gaze_err = {gaze_deg_sum / args_cli.steps:.2f} deg, "
+            f"mean dist = {dist_sum / args_cli.steps:.3f} m, crashes = {successes}"
+        )
+    if successes and args_cli.task == "reach":
         print(f"[eval] 成功时 |head_pitch| mean = {succ_pitch_sum / successes:.3f} rad, max = {succ_pitch_max:.3f} rad")
 
     if writer is not None:

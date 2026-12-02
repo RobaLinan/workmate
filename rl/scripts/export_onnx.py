@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from isaaclab.app import AppLauncher  # noqa: E402
 
 parser = argparse.ArgumentParser(description="Export policy to ONNX.")
-parser.add_argument("--task", type=str, default="height", choices=["reach", "height"])
+parser.add_argument("--task", type=str, default="height", choices=["reach", "height", "gaze"])
 parser.add_argument("--checkpoint", type=str, required=True)
 parser.add_argument("--out", type=str, required=True)
 AppLauncher.add_app_launcher_args(parser)
@@ -38,16 +38,17 @@ from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper  # noqa: E402
 from rsl_rl.runners import OnPolicyRunner  # noqa: E402
 
 from workmate_arm.agents.rsl_rl_ppo_cfg import (  # noqa: E402
+    WorkmateGazePPORunnerCfg,
     WorkmateHeightPPORunnerCfg,
     WorkmateReachPPORunnerCfg,
 )
+from workmate_arm.gaze_env import WorkmateGazeEnv, WorkmateGazeEnvCfg  # noqa: E402
 from workmate_arm.height_env import WorkmateHeightEnv, WorkmateHeightEnvCfg  # noqa: E402
 from workmate_arm.reach_env import (  # noqa: E402
     JOINT_NAMES,
     WorkmateReachEnv,
     WorkmateReachEnvCfg,
 )
-
 
 def close_app(app, timeout_s: float = 30.0) -> None:
     def _force() -> None:
@@ -66,6 +67,8 @@ def close_app(app, timeout_s: float = 30.0) -> None:
 def main() -> None:
     if args_cli.task == "height":
         env_cfg, env_cls, agent_cls = WorkmateHeightEnvCfg(), WorkmateHeightEnv, WorkmateHeightPPORunnerCfg
+    elif args_cli.task == "gaze":
+        env_cfg, env_cls, agent_cls = WorkmateGazeEnvCfg(), WorkmateGazeEnv, WorkmateGazePPORunnerCfg
     else:
         env_cfg, env_cls, agent_cls = WorkmateReachEnvCfg(), WorkmateReachEnv, WorkmateReachPPORunnerCfg
     env_cfg.scene.num_envs = 1
@@ -106,6 +109,7 @@ def main() -> None:
         worst = max(worst, float(np.abs(y_torch - y_onnx).max()))
     print(f"[export] torch vs onnxruntime max |diff| = {worst:.2e}")
 
+    is_gaze = args_cli.task == "gaze"
     meta = {
         "task": args_cli.task,
         "checkpoint": str(args_cli.checkpoint),
@@ -114,13 +118,23 @@ def main() -> None:
         "joint_names": list(JOINT_NAMES),
         "action_limit": [float(v) for v in env.unwrapped._limit_half.tolist()],
         "action_offset": [float(v) for v in env.unwrapped._limit_mid.tolist()],
-        "target_mode": "height_ik" if getattr(env_cfg, "use_height_ik", False) else "line",
+        "target_mode": "gaze" if is_gaze else ("height_ik" if getattr(env_cfg, "use_height_ik", False) else "line"),
         "ik_params": {"L1": 0.169, "L2": 0.127, "X": 0.15, "MIN_X": 0.08, "R_MAX": 0.294, "J4_OFFSET": 0.3},
         "target_x": float(getattr(env_cfg, "line_x", 0.18)),
         "alt_z0": 0.10,
-        "obs_layout": ["joint_pos(4)", "joint_vel(4)", "ee_pos(3)", "target_pos(3)"],
-        "note": "policy 输出归一化动作 a∈[-1,1]；关节目标 = action_offset + a * action_limit（URDF 帧）",
+        "obs_layout": (
+            ["joint_pos(4)", "joint_vel(4)", "ee_pos(3)", "gaze_dir(3)", "target_pos(3)", "rel_head(3)", "prev_actions(4)"]
+            if is_gaze
+            else ["joint_pos(4)", "joint_vel(4)", "ee_pos(3)", "target_pos(3)"]
+        ),
+        "note": "gaze 为增量控制；其余任务为绝对位置控制（URDF 帧）",
     }
+    if is_gaze:
+        meta["action_mode"] = "delta"
+        meta["action_delta_scale"] = [float(v) for v in env_cfg.action_delta_scale]
+        meta["cmd_max_lead"] = float(env_cfg.cmd_max_lead)
+        meta["gaze_local_axis"] = [float(v) for v in env_cfg.gaze_local_axis]
+
     meta_path = out_path.with_suffix(".json")
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False))
     print(f"[export] metadata {meta_path}")
