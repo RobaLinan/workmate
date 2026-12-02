@@ -48,11 +48,13 @@ deploy:
 	scp -3 $(TRAIN_HOST):~/workmate_rl/exports/$(MODEL_NAME).json $(BOT_HOST):~/workmate_ws/models/
 	rsync -avz $(RL_DIR)/scripts/run_gaze.py $(BOT_HOST):~/workmate_ws/models/
 
-# 5. 一键在实机拉起测试
+# 5. 一键在实机拉起测试（非交互 ssh 不会加载 .bashrc，必须显式 source ROS）
 rundemo:
-	ssh -t $(BOT_HOST) "python3 ~/workmate_ws/models/run_gaze.py --model ~/workmate_ws/models/$(MODEL_NAME).onnx --demo"
+	ssh -t $(BOT_HOST) "source /opt/ros/humble/setup.bash && export ROS_DOMAIN_ID=42 && \
+		python3 ~/workmate_ws/models/run_gaze.py --model ~/workmate_ws/models/$(MODEL_NAME).onnx --demo"
 run:
-	ssh -t $(BOT_HOST) "python3 ~/workmate_ws/models/run_gaze.py --model ~/workmate_ws/models/$(MODEL_NAME).onnx"
+	ssh -t $(BOT_HOST) "source /opt/ros/humble/setup.bash && export ROS_DOMAIN_ID=42 && \
+		python3 ~/workmate_ws/models/run_gaze.py --model ~/workmate_ws/models/$(MODEL_NAME).onnx"
 
 # 6. 在本地 distrobox (ros2-humble) 中启动 RViz 仿真（height 策略）
 sim:
