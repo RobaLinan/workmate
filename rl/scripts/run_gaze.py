@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""WorkMate Gaze v3 增量控制真机部署节点（适配空闲回读遥测 + 5Hz 平滑下发）。"""
+
+import argparse
+import json
+import math
+import pathlib
+import time
+
+import numpy as np
+import onnxruntime as ort
+import rclpy
+from geometry_msgs.msg import Point
+from rclpy.node import Node
+from sensor_msgs.msg import JointState
+from std_msgs.msg import Float32
+
+_CHAIN = (
+    ((0.0, 0.0, 0.0521), "z"),
+    ((-0.008, 0.0, 0.0456), "y"),
+    ((-0.066, 0.0, 0.165), "y"),
+    ((-0.128, 0.0, 0.020), "y"),
+)
+
+
+def _rot(angle: float, axis: str) -> np.ndarray:
+    c, s = math.cos(angle), math.sin(angle)
+    if axis == "z":
+        return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float32)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float32)
+
+
+def fk_pose(q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    rot = np.eye(3, dtype=np.float32)
+    pos = np.zeros(3, dtype=np.float32)
+    for i, (offset, axis) in enumerate(_CHAIN):
+        pos = pos + rot @ np.array(offset, dtype=np.float32)
+        rot = rot @ _rot(float(q[i]), axis)
+    return pos, rot
+
+
+class GazePolicyNode(Node):
+    def __init__(self, model_path: str, demo: bool, move_time_ms: float):
+        super().__init__("workmate_gaze_node")
+        mp = pathlib.Path(model_path)
+        meta = json.loads(mp.with_suffix(".json").read_text())
+
+        self.joint_names = meta["joint_names"]
+        self.offset = np.array(meta["action_offset"], dtype=np.float32)
+        self.limit = np.array(meta["action_limit"], dtype=np.float32)
+        self.q_lo = self.offset - self.limit
+        self.q_hi = self.offset + self.limit
+        self.delta_scale = np.array(meta["action_delta_scale"], dtype=np.float32)
+        self.cmd_max_lead = float(meta["cmd_max_lead"])
+        g = np.array(meta["gaze_local_axis"], dtype=np.float32)
+        self.gaze_local = g / np.linalg.norm(g)
+
+        self.sess = ort.InferenceSession(str(mp), providers=["CPUExecutionProvider"])
+        self.demo = demo
+        self.move_time_ms = float(move_time_ms)
+        self.dt = 0.05  # 20 Hz 内部推理，对齐仿真步长
+        # 下发周期必须与舵机执行时间对齐（period == move_time），否则每段
+        # 运动曲线都在执行中途被下一条指令打断，形成周期性顿挫；250ms 周期
+        # 还给固件留出 >200ms 的窗口回读真实位置（4Hz/250ms 是验证过的组合）
+        self.pub_div = max(1, int(round((self.move_time_ms / 1000.0) / self.dt)))
+        self.t0 = time.monotonic()
+
+        self.q_meas = None
+        self.q_est = None
+        self.qd_est = np.zeros(4, dtype=np.float32)
+        self.cmd_target = None
+        self.last_pub = None
+        self.prev_actions = np.zeros(4, dtype=np.float32)
+        self.target = np.array([-0.35, 0.0, 0.28], dtype=np.float32)
+        self.ext_target_time = 0.0
+
+        self.create_subscription(JointState, "/joint_states", self._on_js, 10)
+        self.create_subscription(Point, "/gaze_target", self._on_target, 10)
+        self.pubs = [self.create_publisher(Float32, f"/cmd/{name}", 10) for name in self.joint_names]
+        self.time_pub = self.create_publisher(Float32, "/cmd/move_time", 10)
+        self.time_pub.publish(Float32(data=self.move_time_ms))
+
+        self.timer = self.create_timer(self.dt, self._step)
+        self.step_count = 0
+        self.get_logger().info(
+            f"Loaded {mp.name} | demo={demo} | infer=20Hz pub=5Hz move_time={self.move_time_ms:.0f}ms"
+        )
+
+    def _on_js(self, msg: JointState):
+        idx = {n: i for i, n in enumerate(msg.name)}
+        if not all(n in idx for n in self.joint_names):
+            return
+        q = np.array([msg.position[idx[n]] for n in self.joint_names], dtype=np.float32)
+        if self.q_est is None:
+            self.q_meas = q.copy()
+            self.q_est = q.copy()
+            self.cmd_target = np.clip(q.copy(), self.q_lo, self.q_hi)
+            return
+        # 仅当固件真正回读出新位置时，才用真值校正估计状态
+        if float(np.max(np.abs(q - self.q_meas))) > 1e-4:
+            self.q_meas = q.copy()
+            self.q_est = 0.5 * self.q_est + 0.5 * q
+
+    def _on_target(self, msg: Point):
+        self.target = np.array([msg.x, msg.y, msg.z], dtype=np.float32)
+        self.ext_target_time = time.monotonic()
+
+    def _get_target(self) -> np.ndarray:
+        if time.monotonic() - self.ext_target_time < 5.0:
+            return self.target
+        if self.demo:
+            t = time.monotonic() - self.t0
+            x = -0.36 + 0.14 * math.sin(0.35 * t)
+            y = 0.24 * math.sin(0.50 * t)
+            z = 0.26 + 0.10 * math.sin(0.70 * t)
+            return np.array([x, y, z], dtype=np.float32)
+        return self.target
+
+    def _step(self):
+        if self.q_est is None or self.cmd_target is None:
+            return
+
+        # 1) 用一阶滞后推算舵机当前物理位置（对应 move_time_ms）
+        tau = max(self.move_time_ms / 1000.0 * 0.5, 0.05)
+        alpha = self.dt / (tau + self.dt)
+        q_next = self.q_est + alpha * (self.cmd_target - self.q_est)
+        self.qd_est = np.clip((q_next - self.q_est) / self.dt, -2.0, 2.0)
+        self.q_est = q_next
+
+        # 2) 20 Hz 策略推理
+        tgt = self._get_target()
+        ee, rot = fk_pose(self.q_est)
+        gaze = rot @ self.gaze_local
+        rel_head = rot.T @ (tgt - ee)
+
+        obs = np.concatenate([self.q_est, self.qd_est, ee, gaze, tgt, rel_head, self.prev_actions]).astype(np.float32)
+        a = self.sess.run(None, {"obs": obs[None, :]})[0][0]
+        a = np.clip(a, -1.0, 1.0)
+
+        cmd = np.clip(self.cmd_target + a * self.delta_scale, self.q_lo, self.q_hi)
+        self.cmd_target = np.clip(cmd, self.q_est - self.cmd_max_lead, self.q_est + self.cmd_max_lead)
+        self.cmd_target = np.clip(self.cmd_target, self.q_lo, self.q_hi)
+        self.prev_actions = a
+
+        # 3) 5 Hz 下发 + 死区静默（目标不动时不发，让固件有空闲回读）
+        if self.step_count % self.pub_div == 0:
+            changed = self.last_pub is None or float(np.max(np.abs(self.cmd_target - self.last_pub))) > 2e-3
+            if changed:
+                self.last_pub = self.cmd_target.copy()
+                for pub, val in zip(self.pubs, self.cmd_target):
+                    pub.publish(Float32(data=float(val)))
+
+        if self.step_count % 40 == 0:
+            self.time_pub.publish(Float32(data=self.move_time_ms))
+
+        self.step_count += 1
+        if self.step_count % 20 == 0:
+            to_tgt = tgt - ee
+            dist = float(np.linalg.norm(to_tgt))
+            err_deg = math.degrees(math.acos(np.clip(float(np.dot(gaze, to_tgt / max(dist, 1e-4))), -1.0, 1.0)))
+            self.get_logger().info(
+                f"tgt=({tgt[0]:+.2f},{tgt[1]:+.2f},{tgt[2]:+.2f}) | err={err_deg:4.1f}deg dist={dist:.2f}m | cmd={[round(float(v), 2) for v in self.cmd_target]}"
+            )
+
+
+def main():
+    default_model = pathlib.Path(__file__).resolve().parent / "workmate_gaze_v3.onnx"
+    if not default_model.exists():
+        default_model = pathlib.Path("/home/firefly/models/workmate_gaze_v3.onnx")
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default=str(default_model))
+    parser.add_argument("--demo", action="store_true", help="启用前方缓慢 8 字移动目标")
+    parser.add_argument("--move-time", type=float, default=250.0, help="舵机运动时间 [ms]")
+    args = parser.parse_args()
+
+    rclpy.init()
+    node = GazePolicyNode(args.model, args.demo, args.move_time)
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
