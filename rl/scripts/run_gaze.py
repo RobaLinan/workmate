@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WorkMate Gaze v3 增量控制真机部署节点（适配空闲回读遥测 + 5Hz 平滑下发）。"""
+"""WorkMate Gaze v3 增量控制真机部署节点（适配空闲回读 + j4 零点标定）。"""
 
 import argparse
 import json
@@ -40,7 +40,7 @@ def fk_pose(q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 class GazePolicyNode(Node):
-    def __init__(self, model_path: str, demo: bool, move_time_ms: float):
+    def __init__(self, model_path: str, demo: bool, move_time_ms: float, j4_bias: float):
         super().__init__("workmate_gaze_node")
         mp = pathlib.Path(model_path)
         meta = json.loads(mp.with_suffix(".json").read_text())
@@ -58,10 +58,8 @@ class GazePolicyNode(Node):
         self.sess = ort.InferenceSession(str(mp), providers=["CPUExecutionProvider"])
         self.demo = demo
         self.move_time_ms = float(move_time_ms)
+        self.j4_bias = float(j4_bias)
         self.dt = 0.05  # 20 Hz 内部推理，对齐仿真步长
-        # 下发周期必须与舵机执行时间对齐（period == move_time），否则每段
-        # 运动曲线都在执行中途被下一条指令打断，形成周期性顿挫；250ms 周期
-        # 还给固件留出 >200ms 的窗口回读真实位置（4Hz/250ms 是验证过的组合）
         self.pub_div = max(1, int(round((self.move_time_ms / 1000.0) / self.dt)))
         self.t0 = time.monotonic()
 
@@ -83,7 +81,8 @@ class GazePolicyNode(Node):
         self.timer = self.create_timer(self.dt, self._step)
         self.step_count = 0
         self.get_logger().info(
-            f"Loaded {mp.name} | demo={demo} | infer=20Hz pub=5Hz move_time={self.move_time_ms:.0f}ms"
+            f"Loaded {mp.name} | demo={demo} | pub={1.0 / (self.dt * self.pub_div):.1f}Hz "
+            f"move_time={self.move_time_ms:.0f}ms j4_bias={self.j4_bias:+.2f}"
         )
 
     def _on_js(self, msg: JointState):
@@ -91,12 +90,13 @@ class GazePolicyNode(Node):
         if not all(n in idx for n in self.joint_names):
             return
         q = np.array([msg.position[idx[n]] for n in self.joint_names], dtype=np.float32)
+        # 扣除真机平视零点偏差，映射回模型坐标系
+        q[3] -= self.j4_bias
         if self.q_est is None:
             self.q_meas = q.copy()
             self.q_est = q.copy()
             self.cmd_target = np.clip(q.copy(), self.q_lo, self.q_hi)
             return
-        # 仅当固件真正回读出新位置时，才用真值校正估计状态
         if float(np.max(np.abs(q - self.q_meas))) > 1e-4:
             self.q_meas = q.copy()
             self.q_est = 0.5 * self.q_est + 0.5 * q
@@ -120,14 +120,12 @@ class GazePolicyNode(Node):
         if self.q_est is None or self.cmd_target is None:
             return
 
-        # 1) 用一阶滞后推算舵机当前物理位置（对应 move_time_ms）
         tau = max(self.move_time_ms / 1000.0 * 0.5, 0.05)
         alpha = self.dt / (tau + self.dt)
         q_next = self.q_est + alpha * (self.cmd_target - self.q_est)
         self.qd_est = np.clip((q_next - self.q_est) / self.dt, -2.0, 2.0)
         self.q_est = q_next
 
-        # 2) 20 Hz 策略推理
         tgt = self._get_target()
         ee, rot = fk_pose(self.q_est)
         gaze = rot @ self.gaze_local
@@ -142,12 +140,15 @@ class GazePolicyNode(Node):
         self.cmd_target = np.clip(self.cmd_target, self.q_lo, self.q_hi)
         self.prev_actions = a
 
-        # 3) 5 Hz 下发 + 死区静默（目标不动时不发，让固件有空闲回读）
+        # 下发前把 j4 零点偏差加回真机坐标系，并做硬件安全限幅
+        real_cmd = self.cmd_target.copy()
+        real_cmd[3] = float(np.clip(real_cmd[3] + self.j4_bias, -0.95, 2.2))
+
         if self.step_count % self.pub_div == 0:
-            changed = self.last_pub is None or float(np.max(np.abs(self.cmd_target - self.last_pub))) > 2e-3
+            changed = self.last_pub is None or float(np.max(np.abs(real_cmd - self.last_pub))) > 2e-3
             if changed:
-                self.last_pub = self.cmd_target.copy()
-                for pub, val in zip(self.pubs, self.cmd_target):
+                self.last_pub = real_cmd.copy()
+                for pub, val in zip(self.pubs, real_cmd):
                     pub.publish(Float32(data=float(val)))
 
         if self.step_count % 40 == 0:
@@ -159,7 +160,7 @@ class GazePolicyNode(Node):
             dist = float(np.linalg.norm(to_tgt))
             err_deg = math.degrees(math.acos(np.clip(float(np.dot(gaze, to_tgt / max(dist, 1e-4))), -1.0, 1.0)))
             self.get_logger().info(
-                f"tgt=({tgt[0]:+.2f},{tgt[1]:+.2f},{tgt[2]:+.2f}) | err={err_deg:4.1f}deg dist={dist:.2f}m | cmd={[round(float(v), 2) for v in self.cmd_target]}"
+                f"tgt=({tgt[0]:+.2f},{tgt[1]:+.2f},{tgt[2]:+.2f}) | err={err_deg:4.1f}deg dist={dist:.2f}m | cmd={[round(float(v), 2) for v in real_cmd]}"
             )
 
 
@@ -171,11 +172,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default=str(default_model))
     parser.add_argument("--demo", action="store_true", help="启用前方缓慢 8 字移动目标")
-    parser.add_argument("--move-time", type=float, default=250.0, help="舵机运动时间 [ms]")
+    parser.add_argument("--move-time", type=float, default=200.0, help="舵机运动时间 [ms]")
+    parser.add_argument("--j4-bias", type=float, default=0.76, help="真机 j4 平视零点偏移 [rad]")
     args = parser.parse_args()
 
     rclpy.init()
-    node = GazePolicyNode(args.model, args.demo, args.move_time)
+    node = GazePolicyNode(args.model, args.demo, args.move_time, args.j4_bias)
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

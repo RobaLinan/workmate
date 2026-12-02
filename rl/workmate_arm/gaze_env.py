@@ -31,9 +31,10 @@ class WorkmateGazeEnvCfg(WorkmateReachEnvCfg):
     # 沿用真机验证有效的动作滞后随机化
     action_lag_alpha_range = (0.4, 0.8)
 
-    # 实测平视姿态 q2+q3+q4 ≈ 0.25 rad 对应的 link4 局部视线轴（朝向 -X）
-    level_pitch_offset = 0.25
-    gaze_local_axis = (-math.cos(0.25), 0.0, -math.sin(0.25))
+    # 实测平视姿态 q2+q3+q4 ≈ 1.01 rad；视线轴 = 平视方向在 link4 局部系下的
+    # 表示，角度与 level_pitch_offset 是同一个标定量，派生自它以防再次失配
+    level_pitch_offset = 1.01
+    gaze_local_axis = (-math.cos(level_pitch_offset), 0.0, -math.sin(level_pitch_offset))
     rest_q = (0.0, 1.25, -0.45, -0.55)
 
     # 目标采样区域（URDF base 坐标系，正前方为 -X）

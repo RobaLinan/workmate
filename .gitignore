@@ -44,3 +44,4 @@ __pycache__/
 # ========================
 rl/assets/
 rl/logs/
+rl/eval_*.mp4
