@@ -9,7 +9,7 @@ MODEL_NAME := workmate_$(TASK)_$(RUN)
 BOX        := ros2-humble
 SIM_ARGS   :=
 
-.PHONY: sync train eval deploy rundemo run sim simgaze
+.PHONY: sync train eval deploy rundemo run track sim simgaze
 
 MODEL_PATH ?= $(abspath $(RL_DIR)/exports/$(MODEL_NAME).onnx)
 
@@ -55,6 +55,12 @@ rundemo:
 run:
 	ssh -t $(BOT_HOST) "source /opt/ros/humble/setup.bash && export ROS_DOMAIN_ID=42 && \
 		python3 ~/workmate_ws/models/run_gaze.py --model ~/workmate_ws/models/$(MODEL_NAME).onnx"
+
+# 5.5 视觉追踪验证（需另开终端先跑检测节点）：
+#   ssh workmate 'source /opt/ros/humble/setup.bash && export ROS_DOMAIN_ID=42 && ros2 run npu_tracker_node npu_tracker_node'
+track:
+	ssh -t $(BOT_HOST) "source /opt/ros/humble/setup.bash && export ROS_DOMAIN_ID=42 && \
+		python3 ~/workmate_ws/models/run_gaze.py --model ~/workmate_ws/models/$(MODEL_NAME).onnx --detect"
 
 # 6. 在本地 distrobox (ros2-humble) 中启动 RViz 仿真（height 策略）
 sim:

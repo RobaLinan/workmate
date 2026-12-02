@@ -10,7 +10,7 @@ import time
 import numpy as np
 import onnxruntime as ort
 import rclpy
-from geometry_msgs.msg import Point
+from geometry_msgs.msg import Point, PointStamped
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float32
@@ -39,8 +39,32 @@ def fk_pose(q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return pos, rot
 
 
+def _rot_axis(axis: np.ndarray, angle: float) -> np.ndarray:
+    axis = axis / (np.linalg.norm(axis) + 1e-9)
+    c, s = math.cos(angle), math.sin(angle)
+    x, y, z = float(axis[0]), float(axis[1]), float(axis[2])
+    return np.array(
+        [
+            [c + x * x * (1 - c), x * y * (1 - c) - z * s, x * z * (1 - c) + y * s],
+            [y * x * (1 - c) + z * s, c + y * y * (1 - c), y * z * (1 - c) - x * s],
+            [z * x * (1 - c) - y * s, z * y * (1 - c) + x * s, c + z * z * (1 - c)],
+        ],
+        dtype=np.float32,
+    )
+
+
 class GazePolicyNode(Node):
-    def __init__(self, model_path: str, demo: bool, move_time_ms: float, j4_bias: float, sim: bool = False):
+    def __init__(
+        self,
+        model_path: str,
+        demo: bool,
+        move_time_ms: float,
+        j4_bias: float,
+        sim: bool = False,
+        detect: bool = False,
+        fixed_depth: float = 0.5,
+        focal: float = 600.0,
+    ):
         super().__init__("workmate_gaze_node")
         mp = pathlib.Path(model_path)
         meta = json.loads(mp.with_suffix(".json").read_text())
@@ -73,6 +97,15 @@ class GazePolicyNode(Node):
         self.target = np.array([-0.35, 0.0, 0.28], dtype=np.float32)
         self.ext_target_time = 0.0
 
+        # 2D 检测目标（npu_tracker_node 只发检测，不发控制）：
+        # x=框中心 px, y=目标点 px, z=框高 px；固定深度 + 针孔模型 → 基座系目标
+        self.detect = detect
+        self.fixed_depth = float(fixed_depth)
+        self.focal = float(focal)
+        self.detect_pt = None
+        self.detect_time = -1e9
+        self.create_subscription(PointStamped, "/person_detection_2d", self._on_detect, 10)
+
         self.create_subscription(Point, "/gaze_target", self._on_target, 10)
         if self.sim:
             # 仿真身体：内部积分模拟舵机（限速 2 rad/s），自发布 /joint_states 供 RViz。
@@ -90,8 +123,8 @@ class GazePolicyNode(Node):
         self.timer = self.create_timer(self.dt, self._step)
         self.step_count = 0
         self.get_logger().info(
-            f"Loaded {mp.name} | sim={sim} demo={demo} | pub={1.0 / (self.dt * self.pub_div):.1f}Hz "
-            f"move_time={self.move_time_ms:.0f}ms j4_bias={self.j4_bias:+.2f}"
+            f"Loaded {mp.name} | sim={sim} demo={demo} detect={detect}(depth={fixed_depth:.2f}m) "
+            f"| pub={1.0 / (self.dt * self.pub_div):.1f}Hz move_time={self.move_time_ms:.0f}ms j4_bias={self.j4_bias:+.2f}"
         )
 
     def _on_js(self, msg: JointState):
@@ -114,9 +147,29 @@ class GazePolicyNode(Node):
         self.target = np.array([msg.x, msg.y, msg.z], dtype=np.float32)
         self.ext_target_time = time.monotonic()
 
-    def _get_target(self) -> np.ndarray:
-        if time.monotonic() - self.ext_target_time < 5.0:
+    def _on_detect(self, msg: PointStamped):
+        self.detect_pt = (float(msg.point.x), float(msg.point.y), float(msg.point.z))
+        self.detect_time = time.monotonic()
+
+    def _get_target(self, ee: np.ndarray, rot: np.ndarray) -> np.ndarray:
+        now = time.monotonic()
+        if now - self.ext_target_time < 5.0:
             return self.target
+        if self.detect and self.detect_pt is not None and now - self.detect_time < 0.5:
+            # 固定深度验证：像素偏移 → 视线偏角 → 合成目标点。
+            # 符号约定（画面右→右转、画面上→抬头）待真机标定，必要时翻转
+            u, v, _h = self.detect_pt
+            alpha = math.atan2(u - 320.0, self.focal)
+            beta = math.atan2(240.0 - v, self.focal)
+            gaze_w = rot @ self.gaze_local
+            norm = float(np.linalg.norm(gaze_w))
+            if norm > 1e-6:
+                gaze_w = gaze_w / norm
+                gaze_w = _rot_axis(np.array([0.0, 0.0, 1.0], dtype=np.float32), -alpha) @ gaze_w
+                right = np.cross(gaze_w, np.array([0.0, 0.0, 1.0], dtype=np.float32))
+                if float(np.linalg.norm(right)) > 1e-3:
+                    gaze_w = _rot_axis(right, beta) @ gaze_w
+                return (ee + self.fixed_depth * gaze_w).astype(np.float32)
         if self.demo:
             t = time.monotonic() - self.t0
             x = -0.36 + 0.14 * math.sin(0.35 * t)
@@ -142,8 +195,8 @@ class GazePolicyNode(Node):
             self.qd_est = np.clip((q_next - self.q_est) / self.dt, -2.0, 2.0)
             self.q_est = q_next
 
-        tgt = self._get_target()
         ee, rot = fk_pose(self.q_est)
+        tgt = self._get_target(ee, rot)
         gaze = rot @ self.gaze_local
         rel_head = rot.T @ (tgt - ee)
 
@@ -197,14 +250,26 @@ def main():
     parser.add_argument("--model", default=str(default_model))
     parser.add_argument("--demo", action="store_true", help="启用前方缓慢 8 字移动目标")
     parser.add_argument("--sim", action="store_true", help="仿真模式：内部运动学身体 + 发布 /joint_states（默认启用 --demo）")
+    parser.add_argument("--detect", action="store_true", help="订阅 /person_detection_2d，固定深度合成目标点（视觉追踪验证）")
+    parser.add_argument("--fixed-depth", type=float, default=0.5, help="固定深度 [m]（检测模式）")
+    parser.add_argument("--focal", type=float, default=600.0, help="针孔焦距 [px]（检测模式，640x480）")
     parser.add_argument("--move-time", type=float, default=200.0, help="舵机运动时间 [ms]")
-    parser.add_argument("--j4-bias", type=float, default=0.76, help="真机 j4 平视零点偏移 [rad]")
+    parser.add_argument("--j4-bias", type=float, default=0.0, help="真机 j4 平视零点偏移 [rad]")
     args = parser.parse_args()
 
     model = args.model or str(default_model)
     demo = args.demo or args.sim
     rclpy.init()
-    node = GazePolicyNode(model, demo, args.move_time, args.j4_bias, sim=args.sim)
+    node = GazePolicyNode(
+        model,
+        demo,
+        args.move_time,
+        args.j4_bias,
+        sim=args.sim,
+        detect=args.detect,
+        fixed_depth=args.fixed_depth,
+        focal=args.focal,
+    )
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
