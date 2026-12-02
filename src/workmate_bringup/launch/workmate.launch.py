@@ -186,14 +186,7 @@ def generate_launch_description():
             output = 'screen',
         ),
 
-        # 9. 自动跟随
-        Node(
-            package='npu_tracker_node',
-            executable='npu_tracker_node',
-            name='npu_tracker_node',
-            output = 'screen',
-            parameters=[{"Kp_yaw": 0.001, "Kp_alt": 0.0002, "Move_time": 1000.0}],
-        ),
+        # 9. 自动跟随：npu_tracker 已从 bringup 移除（会抢 joint1，与 RL 策略冲突）
 
         #10. 语音管道
         Node(
