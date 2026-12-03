@@ -67,6 +67,8 @@ class GazePolicyNode(Node):
         depth_max: float = 0.60,
         depth_alpha: float = 0.15,
         target_depth: float = 0.50,
+        zone_near: float = 0.30,
+        zone_far: float = 0.55,
         depth_zones: bool = True,
         focal: float = 600.0,
         detect_alpha: float = 0.4,
@@ -115,6 +117,8 @@ class GazePolicyNode(Node):
         self.depth_max = float(depth_max)
         self.depth_alpha = float(depth_alpha)
         self.target_depth = float(target_depth)
+        self.zone_near = float(zone_near)
+        self.zone_far = float(zone_far)
         self.depth_zones = bool(depth_zones)
         self.detect_alpha = float(detect_alpha)
         self.detect_deadzone_px = float(detect_deadzone_px)
@@ -189,7 +193,7 @@ class GazePolicyNode(Node):
                 self._depth_zone = "near"
             elif self._depth_filt > 0.46:
                 self._depth_zone = "far"
-            depth_use = 0.30 if self._depth_zone == "near" else 0.55
+            depth_use = self.zone_near if self._depth_zone == "near" else self.zone_far
         else:
             depth_use = self.target_depth
         # 中心死区只过滤角度修正：已居中时按 0 修正（避免中心附近抖动），
@@ -328,6 +332,8 @@ def main():
     parser.add_argument("--depth-max", type=float, default=0.60, help="深度估计上限 [m]（对齐训练 target_r 上限）")
     parser.add_argument("--depth-alpha", type=float, default=0.15, help="深度滤波系数")
     parser.add_argument("--target-depth", type=float, default=0.50, help="固定目标距离 [m]（仅 --no-depth-zones 时使用）")
+    parser.add_argument("--zone-near", type=float, default=0.30, help="近档目标距离 [m]")
+    parser.add_argument("--zone-far", type=float, default=0.55, help="远档目标距离 [m]")
     parser.add_argument(
         "--depth-zones",
         action=argparse.BooleanOptionalAction,
@@ -357,6 +363,8 @@ def main():
         depth_max=args.depth_max,
         depth_alpha=args.depth_alpha,
         target_depth=args.target_depth,
+        zone_near=args.zone_near,
+        zone_far=args.zone_far,
         depth_zones=args.depth_zones,
         focal=args.focal,
         detect_alpha=args.detect_alpha,
