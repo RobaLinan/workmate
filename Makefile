@@ -9,7 +9,7 @@ MODEL_NAME := workmate_$(TASK)_$(RUN)
 BOX        := ros2-humble
 SIM_ARGS   :=
 
-.PHONY: sync train eval deploy rundemo run track sim simgaze
+.PHONY: sync train eval deploy rundemo run track sim simgaze play
 
 MODEL_PATH ?= $(abspath $(RL_DIR)/exports/$(MODEL_NAME).onnx)
 
@@ -38,7 +38,7 @@ eval:
 		/isaac-sim/python.sh scripts/eval.py --headless --task $(TASK) --checkpoint \"\$$CKPT\" --num_envs 1 --steps 200 --video eval_$(RUN).mp4'"
 	scp $(TRAIN_HOST):~/workmate_rl/eval_$(RUN).mp4 $(RL_DIR)/
 
-# 4. 训练机导出 ONNX+JSON -> 推到实机，同时把本地 rl/scripts/run_gaze.py 推过去
+# 4. 训练机导出 ONNX+JSON -> 推到实机 + 留一份到本地 rl/exports，同时推送 run_gaze.py
 deploy:
 	ssh $(TRAIN_HOST) "docker exec workmate-rl bash -lc \
 		'cd /workspace/workmate_rl && \
@@ -46,6 +46,7 @@ deploy:
 		/isaac-sim/python.sh scripts/export_onnx.py --headless --task $(TASK) --checkpoint \"\$$CKPT\" --out exports/$(MODEL_NAME).onnx'"
 	scp -3 $(TRAIN_HOST):~/workmate_rl/exports/$(MODEL_NAME).onnx $(BOT_HOST):~/workmate_ws/models/
 	scp -3 $(TRAIN_HOST):~/workmate_rl/exports/$(MODEL_NAME).json $(BOT_HOST):~/workmate_ws/models/
+	scp $(TRAIN_HOST):~/workmate_rl/exports/$(MODEL_NAME).onnx $(TRAIN_HOST):~/workmate_rl/exports/$(MODEL_NAME).json $(RL_DIR)/exports/
 	rsync -avz $(RL_DIR)/scripts/run_gaze.py $(BOT_HOST):~/workmate_ws/models/
 
 # 5. 一键在实机拉起测试（非交互 ssh 不会加载 .bashrc，必须显式 source ROS）
@@ -77,3 +78,6 @@ simgaze:
 		source /opt/ros/humble/setup.bash && \
 		source install/setup.bash && \
 		ros2 launch workmate_rl sim.launch.py gaze:=true model:=$(MODEL_PATH)"
+
+play:
+	cvlc $(RL_DIR)/eval_$(RUN).mp4
