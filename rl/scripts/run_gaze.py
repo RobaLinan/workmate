@@ -71,6 +71,7 @@ class GazePolicyNode(Node):
         zone_far: float = 0.55,
         depth_zones: bool = True,
         focal: float = 600.0,
+        v_center: float = 240.0,
         detect_alpha: float = 0.4,
         detect_deadzone_px: float = 15.0,
         action_alpha: float = 0.5,
@@ -112,6 +113,7 @@ class GazePolicyNode(Node):
         # x=框中心 px, y=目标点 px, z=框高 px；框高估深度 + 针孔模型 → 基座系目标
         self.detect = detect
         self.focal = float(focal)
+        self.v_center = float(v_center)
         self.person_height = float(person_height)
         self.depth_min = float(depth_min)
         self.depth_max = float(depth_max)
@@ -190,12 +192,12 @@ class GazePolicyNode(Node):
             self._depth_filt += float(np.clip(tgt_d - self._depth_filt, -0.02, 0.02))
         # 中心死区只过滤角度修正：已居中时按 0 修正（避免中心附近抖动），
         # 但目标仍会用当前位姿 + 滤波深度重新合成
-        if abs(u - 320.0) < self.detect_deadzone_px and abs(v - 240.0) < self.detect_deadzone_px:
+        if abs(u - 320.0) < self.detect_deadzone_px and abs(v - self.v_center) < self.detect_deadzone_px:
             alpha = 0.0
             beta = 0.0
         else:
             alpha = math.atan2(u - 320.0, self.focal)
-            beta = math.atan2(240.0 - v, self.focal)
+            beta = math.atan2(self.v_center - v, self.focal)
         ee, rot = fk_pose(self.q_est)
         gaze_w = rot @ self.gaze_local
         norm = float(np.linalg.norm(gaze_w))
@@ -207,8 +209,11 @@ class GazePolicyNode(Node):
         right = np.cross(gaze_w, np.array([0.0, 0.0, 1.0], dtype=np.float32))
         if float(np.linalg.norm(right)) > 1e-3:
             gaze_w = _rot_axis(right, beta) @ gaze_w
+
+        base_anchor = np.array([0.0, 0.0, 0.28], dtype=np.float32)
         raw_person_pos = ee + self._depth_filt * gaze_w
-        base_dist = float(math.hypot(raw_person_pos[0], raw_person_pos[1]))
+        #base_dist = float(math.hypot(raw_person_pos[0], raw_person_pos[1]))
+        base_dist = float(np.linalg.norm(raw_person_pos - base_anchor))
 
         if self.depth_zones:
             if base_dist < 0.45:
@@ -220,7 +225,6 @@ class GazePolicyNode(Node):
             depth_use = self.target_depth
 
         # 虚拟目标点锚定在固定基座中心，防止 near 躲避时把目标拖回 (0,0) 顶死限位
-        base_anchor = np.array([0.0, 0.0, 0.28], dtype=np.float32)
         ee_proj = float(np.dot(ee - base_anchor, gaze_w))
         t = max(0.15, depth_use - ee_proj)
         new_target = ee + t * gaze_w
@@ -349,6 +353,7 @@ def main():
         help="深度滞回分区控制目标距离（默认开；--no-depth-zones 回退固定距离）",
     )
     parser.add_argument("--focal", type=float, default=600.0, help="针孔焦距 [px]（640x480）")
+    parser.add_argument("--v-center", type=float, default=240.0, help="画面纵向中心 [px]（俯仰零点，微调头部抬/低压）")
     parser.add_argument("--detect-alpha", type=float, default=0.4, help="检测目标一阶低通系数（新值权重）")
     parser.add_argument("--detect-deadzone", type=float, default=15.0, help="中心死区 [px]（死区内不做角度修正，深度仍更新）")
     parser.add_argument("--action-alpha", type=float, default=0.5, help="策略动作一阶低通系数（新值权重，1=关闭）")
@@ -375,6 +380,7 @@ def main():
         zone_far=args.zone_far,
         depth_zones=args.depth_zones,
         focal=args.focal,
+        v_center=args.v_center,
         detect_alpha=args.detect_alpha,
         detect_deadzone_px=args.detect_deadzone,
         action_alpha=args.action_alpha,
