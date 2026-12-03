@@ -44,9 +44,9 @@ public:
         show_image_ = this->get_parameter("show_image").as_bool();
 
         std::string model_path = ament_index_cpp::get_package_share_directory("npu_tracker_node") +
-                                 "/model/face_detection_yunet_2023mar.onnx";
+                                 "/model/face_detection_yunet_2022mar.onnx";
         detector_ = cv::FaceDetectorYN::create(
-            model_path, "", cv::Size(model_w_, model_h_), (float)score_threshold_, (float)nms_threshold_, 5000);
+            model_path, "", cv::Size(320, 320), (float)score_threshold_, (float)nms_threshold_, 5000);
         if (!detector_) {
             RCLCPP_ERROR(this->get_logger(), "YuNet 模型加载失败: %s", model_path.c_str());
             exit(-1);
@@ -76,9 +76,8 @@ private:
         cv::Mat img = cv_ptr->image;
         cv::flip(img, img, 0);  // 相机倒装
 
-        if (img.cols != model_w_ || img.rows != model_h_) {
-            detector_->setInputSize(cv::Size(img.cols, img.rows));
-        }
+        // 固定输入尺寸模型：每帧告知实际图像尺寸，detect() 内部缩放并把坐标映射回原图
+        detector_->setInputSize(cv::Size(img.cols, img.rows));
         cv::Mat faces;
         detector_->detect(img, faces);
 
