@@ -150,7 +150,8 @@ class GazePolicyNode(Node):
         self.wander_yaw = float(wander_yaw)
         self.cat_time = time.monotonic()
         self._sleep_until = 0.0
-        self._sleep_target = np.array([-0.45, 0.0, 0.30], dtype=np.float32)
+        # 待机/休眠目标：启动时按实测位姿生成，保持开机那一刻的指向
+        self._sleep_target = None
         self._wander_target = None
         self._wander_next = 0.0
         self._cat_seen = False
@@ -173,6 +174,7 @@ class GazePolicyNode(Node):
             self.q_est = np.clip(np.array([0.0, 1.25, -0.45, 0.21], dtype=np.float32), self.q_lo, self.q_hi)
             self.q_meas = self.q_est.copy()
             self.cmd_target = self.q_est.copy()
+            self._sleep_target = self._make_hold_target(self.q_est)
             self.pub_js = self.create_publisher(JointState, "/joint_states", 10)
         else:
             self.create_subscription(JointState, "/joint_states", self._on_js, 10)
@@ -198,6 +200,7 @@ class GazePolicyNode(Node):
             self.q_meas = q.copy()
             self.q_est = q.copy()
             self.cmd_target = np.clip(q.copy(), self.q_lo, self.q_hi)
+            self._sleep_target = self._make_hold_target(q)
             return
         if float(np.max(np.abs(q - self.q_meas))) > 1e-4:
             self.q_meas = q.copy()
@@ -206,6 +209,14 @@ class GazePolicyNode(Node):
     def _on_target(self, msg: Point):
         self.target = np.array([msg.x, msg.y, msg.z], dtype=np.float32)
         self.ext_target_time = time.monotonic()
+
+    def _make_hold_target(self, q):
+        ee, rot = fk_pose(q)
+        g = rot @ self.gaze_local
+        n = float(np.linalg.norm(g))
+        if n < 1e-6:
+            return np.array([-0.45, 0.0, 0.32], dtype=np.float32)
+        return (ee + 0.5 * (g / n)).astype(np.float32)
 
     def _on_person_track(self, msg: Bool):
         self.person_active = bool(msg.data)
@@ -307,7 +318,7 @@ class GazePolicyNode(Node):
 
     def _sync_expression(self):
         state = self._state_name()
-        expr = {"PERSON": "listening", "SLEEP": "sleep", "SEEK": "seek", "CAT": "seek", "IDLE": "idle"}.get(state, "idle")
+        expr = {"PERSON": "listening", "SLEEP": "sleep", "SEEK": "seek", "CAT": "seek", "IDLE": "sleep"}.get(state, "idle")
         now = time.monotonic()
         if expr != self._expr_state or now - self._expr_pub_time > 10.0:
             msg = String()
@@ -337,14 +348,14 @@ class GazePolicyNode(Node):
             return self.target
         if self.detect:
             if not self.cat_mode:
-                return self._sleep_target  # 找猫关闭：正前方待机
+                return self._sleep_target if self._sleep_target is not None else self.target  # 找猫关闭：保持开机指向
             # 休眠管理：连续 sleep_gap 无猫 → 前方待机 sleep_duration
             if now >= self._sleep_until and now - self.cat_time > self.sleep_gap:
                 self._sleep_until = now + self.sleep_duration
                 self.cat_time = now  # 醒后再给一个宽限期
                 self.get_logger().info(f"没有猫 {self.sleep_gap:.0f}s，休眠 {self.sleep_duration:.0f}s")
             if now < self._sleep_until:
-                return self._sleep_target
+                return self._sleep_target if self._sleep_target is not None else self.target
             if now - self.cat_time < self.cat_hold:
                 return self.cat_target  # 盯猫
             # 随机转头找猫
