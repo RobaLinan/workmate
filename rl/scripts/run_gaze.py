@@ -167,8 +167,8 @@ class GazePolicyNode(Node):
         if norm < 1e-6:
             return
         gaze_w = gaze_w / norm
-        # 符号约定（画面右→右转、画面上→抬头）待真机标定，必要时翻转
-        gaze_w = _rot_axis(np.array([0.0, 0.0, 1.0], dtype=np.float32), -alpha) @ gaze_w
+        # 左右已按真机实测翻转：画面右 → 视线右转（alpha 原符号导致反向）
+        gaze_w = _rot_axis(np.array([0.0, 0.0, 1.0], dtype=np.float32), alpha) @ gaze_w
         right = np.cross(gaze_w, np.array([0.0, 0.0, 1.0], dtype=np.float32))
         if float(np.linalg.norm(right)) > 1e-3:
             gaze_w = _rot_axis(right, beta) @ gaze_w
