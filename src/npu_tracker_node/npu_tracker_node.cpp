@@ -118,7 +118,7 @@ private:
         float scale_h = 480.0f / model_height_;
 
         int max_area = 0;
-        int target_cx = -1, target_cy = -1, box_h = 0;
+        int target_cx = -1, target_cy = -1, box_h = 0, box_w = 0;
         int best_x1 = -1, best_y1 = -1, best_x2 = -1, best_y2 = -1;
 
         for (int i = 0; i < od_results.count; i++) {
@@ -136,6 +136,7 @@ private:
                 target_cx = (x1 + x2) / 2;
                 target_cy = y1 + (int)((y2 - y1) * target_point_ratio_);
                 box_h = y2 - y1;
+                box_2 = x2 - x1;
                 best_x1 = x1;
                 best_y1 = y1;
                 best_x2 = x2;
