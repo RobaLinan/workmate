@@ -16,9 +16,8 @@ face_detector_node（RetinaFace, NPU, z=瞳距）   npu_tracker_node（YOLOv5 RK
 运行（两个终端，检测节点二选一）：
 
 ```bash
-# A. 人脸检测（推荐 = bringup 默认：face_retina_node，节点名 face_detector_node）
+# A. 人脸检测（bringup 默认：face_retina_node，RetinaFace NPU）
 ros2 run npu_tracker_node face_retina_node             # 调试画面加 -p show_image:=true
-#    YuNet 备选：ros2 run npu_tracker_node face_detector_node（此时 --person-height 改回 0.15）
 # B. 或人体/其他 COCO 类检测
 ros2 run npu_tracker_node npu_tracker_node
 
