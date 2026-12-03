@@ -136,7 +136,7 @@ private:
                 target_cx = (x1 + x2) / 2;
                 target_cy = y1 + (int)((y2 - y1) * target_point_ratio_);
                 box_h = y2 - y1;
-                box_2 = x2 - x1;
+                box_w = x2 - x1;
                 best_x1 = x1;
                 best_y1 = y1;
                 best_x2 = x2;

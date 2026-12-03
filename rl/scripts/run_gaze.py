@@ -62,7 +62,7 @@ class GazePolicyNode(Node):
         j4_bias: float,
         sim: bool = False,
         detect: bool = False,
-        person_height: float = 0.30,
+        person_height: float = 0.45,
         depth_min: float = 0.18,
         depth_max: float = 0.60,
         depth_alpha: float = 0.15,
@@ -175,7 +175,7 @@ class GazePolicyNode(Node):
         self.detect_time = time.monotonic()
         if not self.detect or self.q_est is None:
             return
-        u, v, box_h = float(msg.point.x), float(msg.point.y), float(msg.point.z)
+        u, v, box_h = float(msg.point.x), float(msg.point.y), float(msg.point.z)  # z 为检测框宽（与检测节点一致）
         if box_h < 10.0:
             return  # 框太小，深度不可信
         # 框高估深度（针孔模型）：Z = f·H / h_px。H 取头肩有效高度。
@@ -188,14 +188,6 @@ class GazePolicyNode(Node):
             a = self.depth_alpha
             tgt_d = (1.0 - a) * self._depth_filt + a * depth
             self._depth_filt += float(np.clip(tgt_d - self._depth_filt, -0.02, 0.02))
-        if self.depth_zones:
-            if self._depth_filt < 0.40:
-                self._depth_zone = "near"
-            elif self._depth_filt > 0.46:
-                self._depth_zone = "far"
-            depth_use = self.zone_near if self._depth_zone == "near" else self.zone_far
-        else:
-            depth_use = self.target_depth
         # 中心死区只过滤角度修正：已居中时按 0 修正（避免中心附近抖动），
         # 但目标仍会用当前位姿 + 滤波深度重新合成
         if abs(u - 320.0) < self.detect_deadzone_px and abs(v - 240.0) < self.detect_deadzone_px:
@@ -215,9 +207,25 @@ class GazePolicyNode(Node):
         right = np.cross(gaze_w, np.array([0.0, 0.0, 1.0], dtype=np.float32))
         if float(np.linalg.norm(right)) > 1e-3:
             gaze_w = _rot_axis(right, beta) @ gaze_w
-        new_target = ee + depth_use * gaze_w
+        raw_person_pos = ee + self._depth_filt * gaze_w
+        base_dist = float(math.hypot(raw_person_pos[0], raw_person_pos[1]))
+
+        if self.depth_zones:
+            if base_dist < 0.45:
+                self._depth_zone = "near"
+            elif base_dist > 0.55:
+                self._depth_zone = "far"
+            depth_use = self.zone_near if self._depth_zone == "near" else self.zone_far
+        else:
+            depth_use = self.target_depth
+
+        # 虚拟目标点锚定在固定基座中心，防止 near 躲避时把目标拖回 (0,0) 顶死限位
+        base_anchor = np.array([0.0, 0.0, 0.28], dtype=np.float32)
+        ee_proj = float(np.dot(ee - base_anchor, gaze_w))
+        t = max(0.15, depth_use - ee_proj)
+        new_target = ee + t * gaze_w
         if not self._detect_seen:
-            self.target = new_target.astype(np.float32)  # 首帧直接采用，避免从默认点慢慢爬
+            self.target = new_target.astype(np.float32)  # 首帧直接采用
             self._detect_seen = True
         else:
             a = self.detect_alpha
@@ -327,7 +335,7 @@ def main():
     parser.add_argument("--demo", action="store_true", help="启用前方缓慢 8 字移动目标")
     parser.add_argument("--sim", action="store_true", help="仿真模式：内部运动学身体 + 发布 /joint_states（默认启用 --demo）")
     parser.add_argument("--detect", action="store_true", help="订阅 /person_detection_2d，按方向合成目标点（距离由 --depth-zones 控制）")
-    parser.add_argument("--person-height", type=float, default=0.30, help="头肩有效高度 [m]（桌面距离只见上半身，框高估深度）")
+    parser.add_argument("--person-height", type=float, default=0.45, help="肩宽有效宽度 [m]（z=框宽，估深度用；用框高时约 0.30）")
     parser.add_argument("--depth-min", type=float, default=0.18, help="深度估计下限 [m]（对齐训练 target_r 下限）")
     parser.add_argument("--depth-max", type=float, default=0.60, help="深度估计上限 [m]（对齐训练 target_r 上限）")
     parser.add_argument("--depth-alpha", type=float, default=0.15, help="深度滤波系数")
