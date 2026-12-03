@@ -65,6 +65,7 @@ class GazePolicyNode(Node):
         person_height: float = 0.30,
         depth_min: float = 0.18,
         depth_max: float = 0.60,
+        depth_alpha: float = 0.15,
         focal: float = 600.0,
         detect_alpha: float = 0.4,
         detect_deadzone_px: float = 15.0,
@@ -110,12 +111,14 @@ class GazePolicyNode(Node):
         self.person_height = float(person_height)
         self.depth_min = float(depth_min)
         self.depth_max = float(depth_max)
+        self.depth_alpha = float(depth_alpha)
         self.detect_alpha = float(detect_alpha)
         self.detect_deadzone_px = float(detect_deadzone_px)
         self.action_alpha = float(action_alpha)
         self.a_filt = np.zeros(4, dtype=np.float32)
         self._detect_seen = False
         self._depth_filt = None
+        self._depth_zone = None
         self.detect_time = -1e9
         self.create_subscription(PointStamped, "/person_detection_2d", self._on_detect, 10)
 
@@ -171,11 +174,20 @@ class GazePolicyNode(Node):
         # 画面里只有上半身），限幅到训练目标分布附近。深度每帧都更新——
         # 否则人正对镜头贴近/后退时（角度在死区内）深度不刷新，无法触发退让
         depth = float(np.clip(self.person_height * self.focal / box_h, self.depth_min, self.depth_max))
+        # 观测者反馈环：尺寸测距量的其实是"相机-人"距离，机械臂自己一退，人
+        # 就显得变小、深度又变远，形成逼近-后退振荡。对策：慢滤波 + 变化限速
+        # + 滞回分区（只输出近/远两档目标距离，中间带不来回切）
         if self._depth_filt is None:
             self._depth_filt = depth
         else:
-            a = self.detect_alpha
-            self._depth_filt = (1.0 - a) * self._depth_filt + a * depth
+            a = self.depth_alpha
+            tgt_d = (1.0 - a) * self._depth_filt + a * depth
+            self._depth_filt += float(np.clip(tgt_d - self._depth_filt, -0.02, 0.02))
+        if self._depth_filt < 0.40:
+            self._depth_zone = "near"
+        elif self._depth_filt > 0.46:
+            self._depth_zone = "far"
+        depth_use = 0.30 if self._depth_zone == "near" else 0.55
         # 中心死区只过滤角度修正：已居中时按 0 修正（避免中心附近抖动），
         # 但目标仍会用当前位姿 + 滤波深度重新合成
         if abs(u - 320.0) < self.detect_deadzone_px and abs(v - 240.0) < self.detect_deadzone_px:
@@ -195,7 +207,7 @@ class GazePolicyNode(Node):
         right = np.cross(gaze_w, np.array([0.0, 0.0, 1.0], dtype=np.float32))
         if float(np.linalg.norm(right)) > 1e-3:
             gaze_w = _rot_axis(right, beta) @ gaze_w
-        new_target = ee + self._depth_filt * gaze_w
+        new_target = ee + depth_use * gaze_w
         if not self._detect_seen:
             self.target = new_target.astype(np.float32)  # 首帧直接采用，避免从默认点慢慢爬
             self._detect_seen = True
@@ -287,7 +299,11 @@ class GazePolicyNode(Node):
             to_tgt = tgt - ee
             dist = float(np.linalg.norm(to_tgt))
             err_deg = math.degrees(math.acos(np.clip(float(np.dot(gaze, to_tgt / max(dist, 1e-4))), -1.0, 1.0)))
-            depth_s = f" depth={self._depth_filt:.2f}" if (self.detect and self._depth_filt is not None) else ""
+            depth_s = (
+                f" depth={self._depth_filt:.2f}({self._depth_zone})"
+                if (self.detect and self._depth_filt is not None)
+                else ""
+            )
             self.get_logger().info(
                 f"tgt=({tgt[0]:+.2f},{tgt[1]:+.2f},{tgt[2]:+.2f}) | err={err_deg:4.1f}deg dist={dist:.2f}m{depth_s} | cmd={[round(float(v), 2) for v in cmd_show]}"
             )
@@ -306,6 +322,7 @@ def main():
     parser.add_argument("--person-height", type=float, default=0.30, help="头肩有效高度 [m]（桌面距离只见上半身，框高估深度）")
     parser.add_argument("--depth-min", type=float, default=0.18, help="深度估计下限 [m]（对齐训练 target_r 下限）")
     parser.add_argument("--depth-max", type=float, default=0.60, help="深度估计上限 [m]（对齐训练 target_r 上限）")
+    parser.add_argument("--depth-alpha", type=float, default=0.15, help="深度滤波系数（慢滤波防逼近-后退振荡）")
     parser.add_argument("--focal", type=float, default=600.0, help="针孔焦距 [px]（640x480）")
     parser.add_argument("--detect-alpha", type=float, default=0.4, help="检测目标一阶低通系数（新值权重）")
     parser.add_argument("--detect-deadzone", type=float, default=15.0, help="中心死区 [px]（死区内不做角度修正，深度仍更新）")
@@ -327,6 +344,7 @@ def main():
         person_height=args.person_height,
         depth_min=args.depth_min,
         depth_max=args.depth_max,
+        depth_alpha=args.depth_alpha,
         focal=args.focal,
         detect_alpha=args.detect_alpha,
         detect_deadzone_px=args.detect_deadzone,
