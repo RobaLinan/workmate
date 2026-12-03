@@ -38,6 +38,9 @@ public:
         // 检测限频（NPU 保护）；100ms ≈ 10Hz，供上层追踪用
         this->declare_parameter<double>("detect_period_ms", 100.0);
         detect_period_ms_ = this->get_parameter("detect_period_ms").as_double();
+        // 调试显示开关：true 时在本地 X（HDMI）弹出检测画面
+        this->declare_parameter<bool>("show_image", false);
+        show_image_ = this->get_parameter("show_image").as_bool();
 
         last_detect_time_ = this->now();
 
@@ -132,7 +135,14 @@ private:
         }
 
         if (target_cx < 0) {
+            if (show_image_) {
+                draw_and_show(img_640x480, -1, -1, -1, -1, -1, -1, -1);
+            }
             return;  // 未检测到人：不发布，上层按超时回退
+        }
+
+        if (show_image_) {
+            draw_and_show(img_640x480, best_x1, best_y1, best_x2, best_y2, target_cx, target_cy, box_h);
         }
 
         geometry_msgs::msg::PointStamped out;
@@ -142,6 +152,34 @@ private:
         out.point.y = (double)target_cy;
         out.point.z = (double)box_h;
         pub_detect_->publish(out);
+    }
+
+    // 调试显示：640x480 → 480x480；灰十字=画面中心（死区参考）；绿框=检测框；红点=目标点
+    void draw_and_show(const cv::Mat &img, int x1, int y1, int x2, int y2, int u, int v, int h)
+    {
+        static bool window_init = false;
+        if (!window_init) {
+            cv::namedWindow("NPU Vision Tracker", cv::WINDOW_NORMAL);
+            cv::resizeWindow("NPU Vision Tracker", 480, 480);
+            window_init = true;
+        }
+        cv::resize(img, vis_buf_, cv::Size(480, 480));
+        cv::line(vis_buf_, cv::Point(240, 0), cv::Point(240, 480), cv::Scalar(80, 80, 80), 1);
+        cv::line(vis_buf_, cv::Point(0, 240), cv::Point(480, 240), cv::Scalar(80, 80, 80), 1);
+        if (x1 >= 0) {
+            cv::Rect r(x1 * 480 / 640, y1, (x2 - x1) * 480 / 640, y2 - y1);
+            cv::rectangle(vis_buf_, r, cv::Scalar(0, 255, 0), 2);
+        }
+        if (u >= 0) {
+            cv::circle(vis_buf_, cv::Point(u * 480 / 640, v), 5, cv::Scalar(0, 0, 255), -1);
+            cv::putText(vis_buf_, cv::format("u=%d v=%d h=%d", u, v, h), cv::Point(8, 24),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 255, 255), 2);
+        } else {
+            cv::putText(vis_buf_, "NO PERSON", cv::Point(150, 250), cv::FONT_HERSHEY_SIMPLEX, 1.0,
+                        cv::Scalar(0, 0, 255), 2);
+        }
+        cv::imshow("NPU Vision Tracker", vis_buf_);
+        cv::waitKey(1);
     }
 
     rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr pub_detect_;
@@ -154,6 +192,8 @@ private:
 
     double detect_period_ms_;
     rclcpp::Time last_detect_time_;
+    bool show_image_;
+    cv::Mat vis_buf_;
 };
 
 int main(int argc, char **argv)
