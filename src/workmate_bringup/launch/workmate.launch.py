@@ -167,10 +167,12 @@ def generate_launch_description():
 
         # 5.5 【眼】常驻视觉检测：人脸 → /person_detection_2d；猫(YOLO COCO 15) → /cat_detection_2d
         #     控制权归 run_gaze.py（唯一手臂控制者），检测节点只发 2D 点
+        #     人脸 = RetinaFace(NPU, 5 点关键点, z=瞳距px)；YuNet 版 face_detector_node 留作备选
         Node(
             package='npu_tracker_node',
-            executable='face_detector_node',
+            executable='face_retina_node',
             name='face_detector_node',
+            parameters=[{'output_topic': '/person_detection_2d'}],
             output='screen',
         ),
         Node(
