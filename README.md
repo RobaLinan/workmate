@@ -7,7 +7,7 @@ ONNX 策略部署、语音/表情/视觉凝视。
 
 数据链路：
 ```
-face_detector_node（YuNet, CPU）          npu_tracker_node（YOLOv5 RKNN，备选）
+face_detector_node（RetinaFace, NPU, z=瞳距）   npu_tracker_node（YOLOv5 RKNN，找猫）
         └── /person_detection_2d ──► run_gaze.py --detect ──► /cmd/joint1..4
                                               │                    └── bridge ──► ESP32
                                               └── 策略：src/workmate_rl ... 或 rl/exports/workmate_gaze_v7.onnx
@@ -16,8 +16,9 @@ face_detector_node（YuNet, CPU）          npu_tracker_node（YOLOv5 RKNN，备
 运行（两个终端，检测节点二选一）：
 
 ```bash
-# A. 人脸检测（推荐）
-ros2 run npu_tracker_node face_detector_node            # 调试画面加 -p show_image:=true
+# A. 人脸检测（推荐 = bringup 默认：face_retina_node，节点名 face_detector_node）
+ros2 run npu_tracker_node face_retina_node             # 调试画面加 -p show_image:=true
+#    YuNet 备选：ros2 run npu_tracker_node face_detector_node（此时 --person-height 改回 0.15）
 # B. 或人体/其他 COCO 类检测
 ros2 run npu_tracker_node npu_tracker_node
 
