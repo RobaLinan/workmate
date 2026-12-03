@@ -130,9 +130,9 @@ def main() -> None:
         "note": "gaze 为增量控制；其余任务为绝对位置控制（URDF 帧）",
     }
     if is_gaze:
-        meta["action_mode"] = "delta"
+        meta["action_mode"] = getattr(env_cfg, "action_mode", "delta")
         meta["action_delta_scale"] = [float(v) for v in env_cfg.action_delta_scale]
-        meta["cmd_max_lead"] = float(env_cfg.cmd_max_lead)
+        meta["cmd_max_lead"] = float(getattr(env_cfg, "cmd_max_lead", 0.35))
         meta["gaze_local_axis"] = [float(v) for v in env_cfg.gaze_local_axis]
 
     meta_path = out_path.with_suffix(".json")

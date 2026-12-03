@@ -24,9 +24,11 @@ class WorkmateGazeEnvCfg(WorkmateReachEnvCfg):
     # j1[-2.6, 2.6]  j2[0.1, 1.9]  j3[-1.8, 1.8]  j4[-0.95, 2.2]
     joint_action_offset = (0.0, 1.0, -0.1, 0.25)
     joint_action_limit = (2.5, 0.7, 1.25, 1.10)
-    # 增量控制每步最大步长 [rad/step]（20 Hz 下对应 1.6 / 1.0 / 1.4 / 1.4 rad/s）
-    action_delta_scale = (0.08, 0.05, 0.07, 0.07)
-    # 防积分饱和：指令目标最多领先实际关节角 0.35 rad
+
+    action_delta_scale = (0.15, 0.10, 0.12, 0.12)
+    # 动作映射律：pursuit = 每步重新锚定实际 q（cmd = q + a·δ，无积分无 windup）
+    action_mode = "pursuit"
+    # legacy：积分律时代的 lead 限幅，仅保留给导出元数据/旧节点兼容，不再参与控制
     cmd_max_lead = 0.35
     # 沿用真机验证有效的动作滞后随机化
     action_lag_alpha_range = (0.4, 0.8)
@@ -35,7 +37,7 @@ class WorkmateGazeEnvCfg(WorkmateReachEnvCfg):
     # 表示，角度与 level_pitch_offset 是同一个标定量，派生自它以防再次失配
     level_pitch_offset = 1.01
     gaze_local_axis = (-math.cos(level_pitch_offset), 0.0, -math.sin(level_pitch_offset))
-    rest_q = (0.0, 1.25, -0.45, -0.55)
+    rest_q = (0.0, 1.25, -0.45, 0.21)
 
     # 目标采样区域（URDF base 坐标系，正前方为 -X）
     target_yaw_range = (-2.0, 2.0)      # 左右 ±115°
@@ -90,12 +92,9 @@ class WorkmateGazeEnv(WorkmateReachEnv):
         return pos, rot, gaze
 
     def _pre_physics_step(self, actions: torch.Tensor) -> None:
-        # 覆盖父类绝对位置映射，改用增量积分 + 防积分饱和
         self._actions = torch.clamp(actions, -1.0, 1.0)
         q = self._joint_pos()
-        lead = self.cfg.cmd_max_lead
-        cmd = (self._cmd_target + self._actions * self._delta_scale).clamp(self._q_lo, self._q_hi)
-        self._cmd_target = torch.clamp(cmd, q - lead, q + lead).clamp(self._q_lo, self._q_hi)
+        self._cmd_target = (q + self._actions * self._delta_scale).clamp(self._q_lo, self._q_hi)
 
         if self.cfg.action_lag_alpha_range[1] < 1.0:
             self._lag_target = self._lag_alpha * self._lag_target + (1.0 - self._lag_alpha) * self._cmd_target

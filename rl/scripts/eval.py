@@ -121,6 +121,8 @@ def main() -> None:
     err_sum = torch.zeros(3, device=env.device)
     stat = torch.zeros(6, device=env.device)
     stat_n = 0
+    pitch_offset = float(getattr(env_cfg, "level_pitch_offset", 0.0)) if args_cli.task == "gaze" else 0.0
+    
     with torch.inference_mode():
         for step_i in range(args_cli.steps):
             q_before = robot.data.joint_pos.clone()
@@ -153,7 +155,7 @@ def main() -> None:
             ez = ee[:, 2]
             stat += torch.stack((tz.sum(), ez.sum(), (tz * ez).sum(), (tz ** 2).sum(), (ez ** 2).sum(), (ez - tz).sum()))
             stat_n += tz.numel()
-            pitch = (q[:, 1] + q[:, 2] + q[:, 3]).abs()
+            pitch = (q[:, 1] + q[:, 2] + q[:, 3] - pitch_offset).abs()
             pitch_sum += float(pitch.mean())
             pitch_max = max(pitch_max, float(pitch.max()))
             if term.any():
@@ -162,8 +164,15 @@ def main() -> None:
                 succ_pitch_max = max(succ_pitch_max, float(p_term.max()))
 
     print(f"[eval] checkpoint = {args_cli.checkpoint}")
-    print(f"[eval] episodes={episodes} successes={successes} success_rate={successes / max(episodes, 1):.1%}")
-    print(f"[eval] mean |head_pitch| = {pitch_sum / args_cli.steps:.3f} rad, max = {pitch_max:.3f} rad")
+    if args_cli.task == "gaze":
+        print(f"[eval] episodes={episodes} crashes={successes} crash_rate={successes / max(episodes, 1):.1%}")
+        print(
+            f"[eval] mean |head_pitch - {pitch_offset:.2f}| = {pitch_sum / args_cli.steps:.3f} rad, "
+            f"max = {pitch_max:.3f} rad"
+        )
+    else:
+        print(f"[eval] episodes={episodes} successes={successes} success_rate={successes / max(episodes, 1):.1%}")
+        print(f"[eval] mean |head_pitch| = {pitch_sum / args_cli.steps:.3f} rad, max = {pitch_max:.3f} rad")
     print(f"[eval] mean reward/step = {rew_sum / args_cli.steps:.3f}")
     print(f"[eval] mean q = {[round(float(v), 3) for v in (q_sum / args_cli.steps).tolist()]}")
     print(f"[eval] mean |ee-target| xyz = {[round(float(v), 3) for v in (err_sum / args_cli.steps).tolist()]}")

@@ -79,6 +79,7 @@ class GazePolicyNode(Node):
         self.q_hi = self.offset + self.limit
         self.delta_scale = np.array(meta["action_delta_scale"], dtype=np.float32)
         self.cmd_max_lead = float(meta["cmd_max_lead"])
+        self.action_mode = str(meta.get("action_mode", "delta"))  # pursuit(v5+) / delta(v3/v4)
         g = np.array(meta["gaze_local_axis"], dtype=np.float32)
         self.gaze_local = g / np.linalg.norm(g)
 
@@ -130,7 +131,7 @@ class GazePolicyNode(Node):
         self.timer = self.create_timer(self.dt, self._step)
         self.step_count = 0
         self.get_logger().info(
-            f"Loaded {mp.name} | sim={sim} demo={demo} detect={detect}(depth={fixed_depth:.2f}m) "
+            f"Loaded {mp.name} | sim={sim} demo={demo} detect={detect}(depth={fixed_depth:.2f}m) mode={self.action_mode} "
             f"| pub={1.0 / (self.dt * self.pub_div):.1f}Hz move_time={self.move_time_ms:.0f}ms j4_bias={self.j4_bias:+.2f}"
         )
 
@@ -227,14 +228,17 @@ class GazePolicyNode(Node):
         self.a_filt = (1.0 - self.action_alpha) * self.a_filt + self.action_alpha * a
         step = self.a_filt * self.delta_scale
 
-        # 反积分饱和：命令已顶在动作箱边界且仍向外推的分量不累积
-        at_hi = self.cmd_target >= self.q_hi - 1e-6
-        at_lo = self.cmd_target <= self.q_lo + 1e-6
-        step = np.where((at_hi & (step > 0)) | (at_lo & (step < 0)), 0.0, step).astype(np.float32)
-
-        cmd = np.clip(self.cmd_target + step, self.q_lo, self.q_hi)
-        self.cmd_target = np.clip(cmd, self.q_est - self.cmd_max_lead, self.q_est + self.cmd_max_lead)
-        self.cmd_target = np.clip(self.cmd_target, self.q_lo, self.q_hi)
+        if self.action_mode == "pursuit":
+            # 追踪律（v5+）：每拍以 q_est 为锚重下目标，无积分、天然无 windup
+            self.cmd_target = np.clip(self.q_est + step, self.q_lo, self.q_hi).astype(np.float32)
+        else:
+            # 积分律（v3/v4 旧模型）：箱边反饱和 + lead 限幅
+            at_hi = self.cmd_target >= self.q_hi - 1e-6
+            at_lo = self.cmd_target <= self.q_lo + 1e-6
+            step = np.where((at_hi & (step > 0)) | (at_lo & (step < 0)), 0.0, step).astype(np.float32)
+            cmd = np.clip(self.cmd_target + step, self.q_lo, self.q_hi)
+            self.cmd_target = np.clip(cmd, self.q_est - self.cmd_max_lead, self.q_est + self.cmd_max_lead)
+            self.cmd_target = np.clip(self.cmd_target, self.q_lo, self.q_hi)
         self.prev_actions = a
 
         if self.sim:
