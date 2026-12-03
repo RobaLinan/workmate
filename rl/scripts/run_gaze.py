@@ -62,7 +62,9 @@ class GazePolicyNode(Node):
         j4_bias: float,
         sim: bool = False,
         detect: bool = False,
-        fixed_depth: float = 0.5,
+        person_height: float = 1.65,
+        depth_min: float = 0.30,
+        depth_max: float = 0.60,
         focal: float = 600.0,
         detect_alpha: float = 0.4,
         detect_deadzone_px: float = 15.0,
@@ -102,15 +104,18 @@ class GazePolicyNode(Node):
         self.ext_target_time = 0.0
 
         # 2D 检测目标（npu_tracker_node 只发检测，不发控制）：
-        # x=框中心 px, y=目标点 px, z=框高 px；固定深度 + 针孔模型 → 基座系目标
+        # x=框中心 px, y=目标点 px, z=框高 px；框高估深度 + 针孔模型 → 基座系目标
         self.detect = detect
-        self.fixed_depth = float(fixed_depth)
         self.focal = float(focal)
+        self.person_height = float(person_height)
+        self.depth_min = float(depth_min)
+        self.depth_max = float(depth_max)
         self.detect_alpha = float(detect_alpha)
         self.detect_deadzone_px = float(detect_deadzone_px)
         self.action_alpha = float(action_alpha)
         self.a_filt = np.zeros(4, dtype=np.float32)
         self._detect_seen = False
+        self._depth_filt = None
         self.detect_time = -1e9
         self.create_subscription(PointStamped, "/person_detection_2d", self._on_detect, 10)
 
@@ -131,7 +136,7 @@ class GazePolicyNode(Node):
         self.timer = self.create_timer(self.dt, self._step)
         self.step_count = 0
         self.get_logger().info(
-            f"Loaded {mp.name} | sim={sim} demo={demo} detect={detect}(depth={fixed_depth:.2f}m) mode={self.action_mode} "
+            f"Loaded {mp.name} | sim={sim} demo={demo} detect={detect} mode={self.action_mode} "
             f"| pub={1.0 / (self.dt * self.pub_div):.1f}Hz move_time={self.move_time_ms:.0f}ms j4_bias={self.j4_bias:+.2f}"
         )
 
@@ -159,10 +164,19 @@ class GazePolicyNode(Node):
         self.detect_time = time.monotonic()
         if not self.detect or self.q_est is None:
             return
-        u, v = float(msg.point.x), float(msg.point.y)
+        u, v, box_h = float(msg.point.x), float(msg.point.y), float(msg.point.z)
         # 中心死区：目标已居中时不更新，抑制中心附近抖动
         if abs(u - 320.0) < self.detect_deadzone_px and abs(v - 240.0) < self.detect_deadzone_px:
             return
+        if box_h < 10.0:
+            return  # 框太小，深度不可信
+        # 框高估深度（针孔模型）：Z = f·H / h_px；限幅在训练目标分布附近
+        depth = float(np.clip(self.person_height * self.focal / box_h, self.depth_min, self.depth_max))
+        if self._depth_filt is None:
+            self._depth_filt = depth
+        else:
+            a = self.detect_alpha
+            self._depth_filt = (1.0 - a) * self._depth_filt + a * depth
         ee, rot = fk_pose(self.q_est)
         alpha = math.atan2(u - 320.0, self.focal)
         beta = math.atan2(240.0 - v, self.focal)
@@ -176,7 +190,7 @@ class GazePolicyNode(Node):
         right = np.cross(gaze_w, np.array([0.0, 0.0, 1.0], dtype=np.float32))
         if float(np.linalg.norm(right)) > 1e-3:
             gaze_w = _rot_axis(right, beta) @ gaze_w
-        new_target = ee + self.fixed_depth * gaze_w
+        new_target = ee + self._depth_filt * gaze_w
         if not self._detect_seen:
             self.target = new_target.astype(np.float32)  # 首帧直接采用，避免从默认点慢慢爬
             self._detect_seen = True
@@ -268,8 +282,9 @@ class GazePolicyNode(Node):
             to_tgt = tgt - ee
             dist = float(np.linalg.norm(to_tgt))
             err_deg = math.degrees(math.acos(np.clip(float(np.dot(gaze, to_tgt / max(dist, 1e-4))), -1.0, 1.0)))
+            depth_s = f" depth={self._depth_filt:.2f}" if (self.detect and self._depth_filt is not None) else ""
             self.get_logger().info(
-                f"tgt=({tgt[0]:+.2f},{tgt[1]:+.2f},{tgt[2]:+.2f}) | err={err_deg:4.1f}deg dist={dist:.2f}m | cmd={[round(float(v), 2) for v in cmd_show]}"
+                f"tgt=({tgt[0]:+.2f},{tgt[1]:+.2f},{tgt[2]:+.2f}) | err={err_deg:4.1f}deg dist={dist:.2f}m{depth_s} | cmd={[round(float(v), 2) for v in cmd_show]}"
             )
 
 
@@ -282,9 +297,11 @@ def main():
     parser.add_argument("--model", default=str(default_model))
     parser.add_argument("--demo", action="store_true", help="启用前方缓慢 8 字移动目标")
     parser.add_argument("--sim", action="store_true", help="仿真模式：内部运动学身体 + 发布 /joint_states（默认启用 --demo）")
-    parser.add_argument("--detect", action="store_true", help="订阅 /person_detection_2d，固定深度合成目标点（视觉追踪验证）")
-    parser.add_argument("--fixed-depth", type=float, default=0.5, help="固定深度 [m]（检测模式）")
-    parser.add_argument("--focal", type=float, default=600.0, help="针孔焦距 [px]（检测模式，640x480）")
+    parser.add_argument("--detect", action="store_true", help="订阅 /person_detection_2d，用框高估深度合成目标点（视觉追踪验证）")
+    parser.add_argument("--person-height", type=float, default=1.65, help="假定身高 [m]（框高估深度）")
+    parser.add_argument("--depth-min", type=float, default=0.30, help="深度估计下限 [m]")
+    parser.add_argument("--depth-max", type=float, default=0.60, help="深度估计上限 [m]（贴近训练目标分布）")
+    parser.add_argument("--focal", type=float, default=600.0, help="针孔焦距 [px]（640x480）")
     parser.add_argument("--detect-alpha", type=float, default=0.4, help="检测目标一阶低通系数（新值权重）")
     parser.add_argument("--detect-deadzone", type=float, default=15.0, help="中心死区 [px]（两轴均在死区内不更新目标）")
     parser.add_argument("--action-alpha", type=float, default=0.5, help="策略动作一阶低通系数（新值权重，1=关闭）")
@@ -302,7 +319,9 @@ def main():
         args.j4_bias,
         sim=args.sim,
         detect=args.detect,
-        fixed_depth=args.fixed_depth,
+        person_height=args.person_height,
+        depth_min=args.depth_min,
+        depth_max=args.depth_max,
         focal=args.focal,
         detect_alpha=args.detect_alpha,
         detect_deadzone_px=args.detect_deadzone,
