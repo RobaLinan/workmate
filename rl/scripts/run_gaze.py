@@ -152,6 +152,8 @@ class GazePolicyNode(Node):
         self._sleep_until = 0.0
         # 待机/休眠目标：启动时按实测位姿生成，保持开机那一刻的指向
         self._sleep_target = None
+        self._hold_q = None
+        self._last_state = None
         self._wander_target = None
         self._wander_next = 0.0
         self._cat_seen = False
@@ -393,25 +395,37 @@ class GazePolicyNode(Node):
         gaze = rot @ self.gaze_local
         rel_head = rot.T @ (tgt - ee)
 
-        obs = np.concatenate([self.q_est, self.qd_est, ee, gaze, tgt, rel_head, self.prev_actions]).astype(np.float32)
-        a = self.sess.run(None, {"obs": obs[None, :]})[0][0]
-        a = np.clip(a, -1.0, 1.0)
-        # 动作一阶低通：抑制真机上的高频积分振荡（保留低频跟踪）
-        self.a_filt = (1.0 - self.action_alpha) * self.a_filt + self.action_alpha * a
-        step = self.a_filt * self.delta_scale
+        # IDLE/SLEEP：直接锁关节位姿（不走策略）——视线目标约束不了的姿态冗余
+        # 在这里彻底固定：待机姿态 = 进入该状态那一刻的实测关节角
+        state = self._state_name() if self.detect else None
+        if self.detect and state != self._last_state:
+            self._last_state = state
+            if state in ("IDLE", "SLEEP"):
+                self._hold_q = self.q_est.copy()
+                self.get_logger().info(f"{state}: 锁定当前关节位姿作为待机/睡姿")
 
-        if self.action_mode == "pursuit":
-            # 追踪律（v5+）：每拍以 q_est 为锚重下目标，无积分、天然无 windup
-            self.cmd_target = np.clip(self.q_est + step, self.q_lo, self.q_hi).astype(np.float32)
+        if self.detect and state in ("IDLE", "SLEEP") and self._hold_q is not None:
+            self.cmd_target = np.clip(self._hold_q, self.q_lo, self.q_hi).astype(np.float32)
         else:
-            # 积分律（v3/v4 旧模型）：箱边反饱和 + lead 限幅
-            at_hi = self.cmd_target >= self.q_hi - 1e-6
-            at_lo = self.cmd_target <= self.q_lo + 1e-6
-            step = np.where((at_hi & (step > 0)) | (at_lo & (step < 0)), 0.0, step).astype(np.float32)
-            cmd = np.clip(self.cmd_target + step, self.q_lo, self.q_hi)
-            self.cmd_target = np.clip(cmd, self.q_est - self.cmd_max_lead, self.q_est + self.cmd_max_lead)
-            self.cmd_target = np.clip(self.cmd_target, self.q_lo, self.q_hi)
-        self.prev_actions = a
+            obs = np.concatenate([self.q_est, self.qd_est, ee, gaze, tgt, rel_head, self.prev_actions]).astype(np.float32)
+            a = self.sess.run(None, {"obs": obs[None, :]})[0][0]
+            a = np.clip(a, -1.0, 1.0)
+            # 动作一阶低通：抑制真机上的高频积分振荡（保留低频跟踪）
+            self.a_filt = (1.0 - self.action_alpha) * self.a_filt + self.action_alpha * a
+            step = self.a_filt * self.delta_scale
+
+            if self.action_mode == "pursuit":
+                # 追踪律（v5+）：每拍以 q_est 为锚重下目标，无积分、天然无 windup
+                self.cmd_target = np.clip(self.q_est + step, self.q_lo, self.q_hi).astype(np.float32)
+            else:
+                # 积分律（v3/v4 旧模型）：箱边反饱和 + lead 限幅
+                at_hi = self.cmd_target >= self.q_hi - 1e-6
+                at_lo = self.cmd_target <= self.q_lo + 1e-6
+                step = np.where((at_hi & (step > 0)) | (at_lo & (step < 0)), 0.0, step).astype(np.float32)
+                cmd = np.clip(self.cmd_target + step, self.q_lo, self.q_hi)
+                self.cmd_target = np.clip(cmd, self.q_est - self.cmd_max_lead, self.q_est + self.cmd_max_lead)
+                self.cmd_target = np.clip(self.cmd_target, self.q_lo, self.q_hi)
+            self.prev_actions = a
 
         if self.sim:
             msg = JointState()
