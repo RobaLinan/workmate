@@ -64,6 +64,8 @@ class GazePolicyNode(Node):
         detect: bool = False,
         fixed_depth: float = 0.5,
         focal: float = 600.0,
+        detect_alpha: float = 0.4,
+        detect_deadzone_px: float = 15.0,
     ):
         super().__init__("workmate_gaze_node")
         mp = pathlib.Path(model_path)
@@ -102,7 +104,9 @@ class GazePolicyNode(Node):
         self.detect = detect
         self.fixed_depth = float(fixed_depth)
         self.focal = float(focal)
-        self.detect_pt = None
+        self.detect_alpha = float(detect_alpha)
+        self.detect_deadzone_px = float(detect_deadzone_px)
+        self._detect_seen = False
         self.detect_time = -1e9
         self.create_subscription(PointStamped, "/person_detection_2d", self._on_detect, 10)
 
@@ -110,7 +114,7 @@ class GazePolicyNode(Node):
         if self.sim:
             # 仿真身体：内部积分模拟舵机（限速 2 rad/s），自发布 /joint_states 供 RViz。
             # 模型坐标系即 URDF 系，无需 j4 零点补偿
-            self.q_est = np.clip(np.array([0.0, 1.25, -0.45, -0.55], dtype=np.float32), self.q_lo, self.q_hi)
+            self.q_est = np.clip(np.array([0.0, 1.25, -0.45, 0.21], dtype=np.float32), self.q_lo, self.q_hi)
             self.q_meas = self.q_est.copy()
             self.cmd_target = self.q_est.copy()
             self.pub_js = self.create_publisher(JointState, "/joint_states", 10)
@@ -148,28 +152,41 @@ class GazePolicyNode(Node):
         self.ext_target_time = time.monotonic()
 
     def _on_detect(self, msg: PointStamped):
-        self.detect_pt = (float(msg.point.x), float(msg.point.y), float(msg.point.z))
         self.detect_time = time.monotonic()
+        if not self.detect or self.q_est is None:
+            return
+        u, v = float(msg.point.x), float(msg.point.y)
+        # 中心死区：目标已居中时不更新，抑制中心附近抖动
+        if abs(u - 320.0) < self.detect_deadzone_px and abs(v - 240.0) < self.detect_deadzone_px:
+            return
+        ee, rot = fk_pose(self.q_est)
+        alpha = math.atan2(u - 320.0, self.focal)
+        beta = math.atan2(240.0 - v, self.focal)
+        gaze_w = rot @ self.gaze_local
+        norm = float(np.linalg.norm(gaze_w))
+        if norm < 1e-6:
+            return
+        gaze_w = gaze_w / norm
+        # 符号约定（画面右→右转、画面上→抬头）待真机标定，必要时翻转
+        gaze_w = _rot_axis(np.array([0.0, 0.0, 1.0], dtype=np.float32), -alpha) @ gaze_w
+        right = np.cross(gaze_w, np.array([0.0, 0.0, 1.0], dtype=np.float32))
+        if float(np.linalg.norm(right)) > 1e-3:
+            gaze_w = _rot_axis(right, beta) @ gaze_w
+        new_target = ee + self.fixed_depth * gaze_w
+        if not self._detect_seen:
+            self.target = new_target.astype(np.float32)  # 首帧直接采用，避免从默认点慢慢爬
+            self._detect_seen = True
+        else:
+            a = self.detect_alpha
+            self.target = ((1.0 - a) * self.target + a * new_target).astype(np.float32)
 
-    def _get_target(self, ee: np.ndarray, rot: np.ndarray) -> np.ndarray:
+    def _get_target(self) -> np.ndarray:
         now = time.monotonic()
         if now - self.ext_target_time < 5.0:
             return self.target
-        if self.detect and self.detect_pt is not None and now - self.detect_time < 0.5:
-            # 固定深度验证：像素偏移 → 视线偏角 → 合成目标点。
-            # 符号约定（画面右→右转、画面上→抬头）待真机标定，必要时翻转
-            u, v, _h = self.detect_pt
-            alpha = math.atan2(u - 320.0, self.focal)
-            beta = math.atan2(240.0 - v, self.focal)
-            gaze_w = rot @ self.gaze_local
-            norm = float(np.linalg.norm(gaze_w))
-            if norm > 1e-6:
-                gaze_w = gaze_w / norm
-                gaze_w = _rot_axis(np.array([0.0, 0.0, 1.0], dtype=np.float32), -alpha) @ gaze_w
-                right = np.cross(gaze_w, np.array([0.0, 0.0, 1.0], dtype=np.float32))
-                if float(np.linalg.norm(right)) > 1e-3:
-                    gaze_w = _rot_axis(right, beta) @ gaze_w
-                return (ee + self.fixed_depth * gaze_w).astype(np.float32)
+        if self.detect:
+            # 目标点由 _on_detect 维护（低通后的世界坐标）；丢框即原地驻留
+            return self.target
         if self.demo:
             t = time.monotonic() - self.t0
             x = -0.36 + 0.14 * math.sin(0.35 * t)
@@ -196,7 +213,7 @@ class GazePolicyNode(Node):
             self.q_est = q_next
 
         ee, rot = fk_pose(self.q_est)
-        tgt = self._get_target(ee, rot)
+        tgt = self._get_target()
         gaze = rot @ self.gaze_local
         rel_head = rot.T @ (tgt - ee)
 
@@ -253,6 +270,8 @@ def main():
     parser.add_argument("--detect", action="store_true", help="订阅 /person_detection_2d，固定深度合成目标点（视觉追踪验证）")
     parser.add_argument("--fixed-depth", type=float, default=0.5, help="固定深度 [m]（检测模式）")
     parser.add_argument("--focal", type=float, default=600.0, help="针孔焦距 [px]（检测模式，640x480）")
+    parser.add_argument("--detect-alpha", type=float, default=0.4, help="检测目标一阶低通系数（新值权重）")
+    parser.add_argument("--detect-deadzone", type=float, default=15.0, help="中心死区 [px]（两轴均在死区内不更新目标）")
     parser.add_argument("--move-time", type=float, default=200.0, help="舵机运动时间 [ms]")
     parser.add_argument("--j4-bias", type=float, default=0.0, help="真机 j4 平视零点偏移 [rad]")
     args = parser.parse_args()
@@ -269,6 +288,8 @@ def main():
         detect=args.detect,
         fixed_depth=args.fixed_depth,
         focal=args.focal,
+        detect_alpha=args.detect_alpha,
+        detect_deadzone_px=args.detect_deadzone,
     )
     try:
         rclpy.spin(node)
