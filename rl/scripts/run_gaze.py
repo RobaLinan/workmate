@@ -66,6 +66,7 @@ class GazePolicyNode(Node):
         depth_min: float = 0.18,
         depth_max: float = 0.60,
         depth_alpha: float = 0.15,
+        target_depth: float = 0.50,
         focal: float = 600.0,
         detect_alpha: float = 0.4,
         detect_deadzone_px: float = 15.0,
@@ -112,13 +113,13 @@ class GazePolicyNode(Node):
         self.depth_min = float(depth_min)
         self.depth_max = float(depth_max)
         self.depth_alpha = float(depth_alpha)
+        self.target_depth = float(target_depth)
         self.detect_alpha = float(detect_alpha)
         self.detect_deadzone_px = float(detect_deadzone_px)
         self.action_alpha = float(action_alpha)
         self.a_filt = np.zeros(4, dtype=np.float32)
         self._detect_seen = False
         self._depth_filt = None
-        self._depth_zone = None
         self.detect_time = -1e9
         self.create_subscription(PointStamped, "/person_detection_2d", self._on_detect, 10)
 
@@ -170,24 +171,17 @@ class GazePolicyNode(Node):
         u, v, box_h = float(msg.point.x), float(msg.point.y), float(msg.point.z)
         if box_h < 10.0:
             return  # 框太小，深度不可信
-        # 框高估深度（针孔模型）：Z = f·H / h_px。H 取头肩有效高度（桌面距离下
-        # 画面里只有上半身），限幅到训练目标分布附近。深度每帧都更新——
-        # 否则人正对镜头贴近/后退时（角度在死区内）深度不刷新，无法触发退让
+        # 框高估深度（针孔模型）：Z = f·H / h_px。H 取头肩有效高度。深度仅作
+        # 日志诊断——不用它控制目标距离：机械臂自己就是测距仪的一部分，
+        # 距离-姿态-测距形成正反馈环（实测会大幅度前后晃），故目标距离固定
         depth = float(np.clip(self.person_height * self.focal / box_h, self.depth_min, self.depth_max))
-        # 观测者反馈环：尺寸测距量的其实是"相机-人"距离，机械臂自己一退，人
-        # 就显得变小、深度又变远，形成逼近-后退振荡。对策：慢滤波 + 变化限速
-        # + 滞回分区（只输出近/远两档目标距离，中间带不来回切）
         if self._depth_filt is None:
             self._depth_filt = depth
         else:
             a = self.depth_alpha
             tgt_d = (1.0 - a) * self._depth_filt + a * depth
             self._depth_filt += float(np.clip(tgt_d - self._depth_filt, -0.02, 0.02))
-        if self._depth_filt < 0.40:
-            self._depth_zone = "near"
-        elif self._depth_filt > 0.46:
-            self._depth_zone = "far"
-        depth_use = 0.30 if self._depth_zone == "near" else 0.55
+        depth_use = self.target_depth
         # 中心死区只过滤角度修正：已居中时按 0 修正（避免中心附近抖动），
         # 但目标仍会用当前位姿 + 滤波深度重新合成
         if abs(u - 320.0) < self.detect_deadzone_px and abs(v - 240.0) < self.detect_deadzone_px:
@@ -300,7 +294,7 @@ class GazePolicyNode(Node):
             dist = float(np.linalg.norm(to_tgt))
             err_deg = math.degrees(math.acos(np.clip(float(np.dot(gaze, to_tgt / max(dist, 1e-4))), -1.0, 1.0)))
             depth_s = (
-                f" depth={self._depth_filt:.2f}({self._depth_zone})"
+                f" depth_est={self._depth_filt:.2f}"
                 if (self.detect and self._depth_filt is not None)
                 else ""
             )
@@ -318,17 +312,18 @@ def main():
     parser.add_argument("--model", default=str(default_model))
     parser.add_argument("--demo", action="store_true", help="启用前方缓慢 8 字移动目标")
     parser.add_argument("--sim", action="store_true", help="仿真模式：内部运动学身体 + 发布 /joint_states（默认启用 --demo）")
-    parser.add_argument("--detect", action="store_true", help="订阅 /person_detection_2d，用框高估深度合成目标点（视觉追踪验证）")
+    parser.add_argument("--detect", action="store_true", help="订阅 /person_detection_2d，按方向合成目标点（目标距离固定，深度估计仅日志诊断）")
     parser.add_argument("--person-height", type=float, default=0.30, help="头肩有效高度 [m]（桌面距离只见上半身，框高估深度）")
     parser.add_argument("--depth-min", type=float, default=0.18, help="深度估计下限 [m]（对齐训练 target_r 下限）")
     parser.add_argument("--depth-max", type=float, default=0.60, help="深度估计上限 [m]（对齐训练 target_r 上限）")
-    parser.add_argument("--depth-alpha", type=float, default=0.15, help="深度滤波系数（慢滤波防逼近-后退振荡）")
+    parser.add_argument("--depth-alpha", type=float, default=0.15, help="深度滤波系数（仅日志诊断）")
+    parser.add_argument("--target-depth", type=float, default=0.50, help="目标点固定距离 [m]（不用深度控制距离，防观测者反馈环）")
     parser.add_argument("--focal", type=float, default=600.0, help="针孔焦距 [px]（640x480）")
     parser.add_argument("--detect-alpha", type=float, default=0.4, help="检测目标一阶低通系数（新值权重）")
     parser.add_argument("--detect-deadzone", type=float, default=15.0, help="中心死区 [px]（死区内不做角度修正，深度仍更新）")
     parser.add_argument("--action-alpha", type=float, default=0.5, help="策略动作一阶低通系数（新值权重，1=关闭）")
     parser.add_argument("--move-time", type=float, default=200.0, help="舵机运动时间 [ms]")
-    parser.add_argument("--j4-bias", type=float, default=0.0, help="真机 j4 平视零点偏移 [rad]")
+    parser.add_argument("--j4-bias", type=float, default=-0.8, help="真机 j4 平视零点偏移 [rad]")
     args = parser.parse_args()
 
     model = args.model or str(default_model)
@@ -345,6 +340,7 @@ def main():
         depth_min=args.depth_min,
         depth_max=args.depth_max,
         depth_alpha=args.depth_alpha,
+        target_depth=args.target_depth,
         focal=args.focal,
         detect_alpha=args.detect_alpha,
         detect_deadzone_px=args.detect_deadzone,
