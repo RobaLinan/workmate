@@ -64,17 +64,17 @@ class GazePolicyNode(Node):
         detect: bool = False,
         person_height: float = 0.15,
         depth_min: float = 0.18,
-        depth_max: float = 0.60,
+        depth_max: float = 1.20,
         depth_alpha: float = 0.15,
         target_depth: float = 0.50,
         zone_near: float = 0.30,
         zone_far: float = 0.55,
         depth_zones: bool = True,
         focal: float = 600.0,
-        v_center: float = 240.0,
-        detect_alpha: float = 0.4,
+        v_center: float = 160.0,
+        detect_alpha: float = 0.25,
         detect_deadzone_px: float = 15.0,
-        action_alpha: float = 0.5,
+        action_alpha: float = 0.6,
     ):
         super().__init__("workmate_gaze_node")
         mp = pathlib.Path(model_path)
@@ -330,9 +330,9 @@ class GazePolicyNode(Node):
 
 
 def main():
-    default_model = pathlib.Path(__file__).resolve().parent / "workmate_gaze_v3.onnx"
+    default_model = pathlib.Path(__file__).resolve().parent / "workmate_gaze_v7.onnx"
     if not default_model.exists():
-        default_model = pathlib.Path("/home/firefly/models/workmate_gaze_v3.onnx")
+        default_model = pathlib.Path("/home/firefly/models/workmate_gaze_v7.onnx")
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default=str(default_model))
@@ -341,7 +341,7 @@ def main():
     parser.add_argument("--detect", action="store_true", help="订阅 /person_detection_2d，按方向合成目标点（距离由 --depth-zones 控制）")
     parser.add_argument("--person-height", type=float, default=0.15, help="人脸有效宽度 [m]（z=脸宽，估深度用；人体框宽约 0.45，框高约 0.30）")
     parser.add_argument("--depth-min", type=float, default=0.18, help="深度估计下限 [m]（对齐训练 target_r 下限）")
-    parser.add_argument("--depth-max", type=float, default=0.60, help="深度估计上限 [m]（对齐训练 target_r 上限）")
+    parser.add_argument("--depth-max", type=float, default=1.20, help="深度估计上限 [m]（v7 实测可用 1.2）")
     parser.add_argument("--depth-alpha", type=float, default=0.15, help="深度滤波系数")
     parser.add_argument("--target-depth", type=float, default=0.50, help="固定目标距离 [m]（仅 --no-depth-zones 时使用）")
     parser.add_argument("--zone-near", type=float, default=0.30, help="近档目标距离 [m]")
@@ -353,10 +353,10 @@ def main():
         help="深度滞回分区控制目标距离（默认开；--no-depth-zones 回退固定距离）",
     )
     parser.add_argument("--focal", type=float, default=600.0, help="针孔焦距 [px]（640x480）")
-    parser.add_argument("--v-center", type=float, default=240.0, help="画面纵向中心 [px]（俯仰零点，微调头部抬/低压）")
-    parser.add_argument("--detect-alpha", type=float, default=0.4, help="检测目标一阶低通系数（新值权重）")
+    parser.add_argument("--v-center", type=float, default=160.0, help="画面纵向中心 [px]（俯仰零点，v7 实测 160）")
+    parser.add_argument("--detect-alpha", type=float, default=0.25, help="检测目标一阶低通系数（新值权重）")
     parser.add_argument("--detect-deadzone", type=float, default=15.0, help="中心死区 [px]（死区内不做角度修正，深度仍更新）")
-    parser.add_argument("--action-alpha", type=float, default=0.5, help="策略动作一阶低通系数（新值权重，1=关闭）")
+    parser.add_argument("--action-alpha", type=float, default=0.6, help="策略动作一阶低通系数（新值权重，1=关闭）")
     parser.add_argument("--move-time", type=float, default=200.0, help="舵机运动时间 [ms]")
     parser.add_argument("--j4-bias", type=float, default=-0.8, help="真机 j4 平视零点偏移 [rad]")
     args = parser.parse_args()

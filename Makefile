@@ -3,7 +3,7 @@ BOT_HOST   := workmate
 RL_DIR     := rl
 
 TASK       := gaze
-RUN        := v5
+RUN        := v7
 ITER       := 1000
 MODEL_NAME := workmate_$(TASK)_$(RUN)
 BOX        := ros2-humble
