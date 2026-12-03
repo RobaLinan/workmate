@@ -66,6 +66,7 @@ class GazePolicyNode(Node):
         focal: float = 600.0,
         detect_alpha: float = 0.4,
         detect_deadzone_px: float = 15.0,
+        action_alpha: float = 0.5,
     ):
         super().__init__("workmate_gaze_node")
         mp = pathlib.Path(model_path)
@@ -106,6 +107,8 @@ class GazePolicyNode(Node):
         self.focal = float(focal)
         self.detect_alpha = float(detect_alpha)
         self.detect_deadzone_px = float(detect_deadzone_px)
+        self.action_alpha = float(action_alpha)
+        self.a_filt = np.zeros(4, dtype=np.float32)
         self._detect_seen = False
         self.detect_time = -1e9
         self.create_subscription(PointStamped, "/person_detection_2d", self._on_detect, 10)
@@ -220,8 +223,16 @@ class GazePolicyNode(Node):
         obs = np.concatenate([self.q_est, self.qd_est, ee, gaze, tgt, rel_head, self.prev_actions]).astype(np.float32)
         a = self.sess.run(None, {"obs": obs[None, :]})[0][0]
         a = np.clip(a, -1.0, 1.0)
+        # 动作一阶低通：抑制真机上的高频积分振荡（保留低频跟踪）
+        self.a_filt = (1.0 - self.action_alpha) * self.a_filt + self.action_alpha * a
+        step = self.a_filt * self.delta_scale
 
-        cmd = np.clip(self.cmd_target + a * self.delta_scale, self.q_lo, self.q_hi)
+        # 反积分饱和：命令已顶在动作箱边界且仍向外推的分量不累积
+        at_hi = self.cmd_target >= self.q_hi - 1e-6
+        at_lo = self.cmd_target <= self.q_lo + 1e-6
+        step = np.where((at_hi & (step > 0)) | (at_lo & (step < 0)), 0.0, step).astype(np.float32)
+
+        cmd = np.clip(self.cmd_target + step, self.q_lo, self.q_hi)
         self.cmd_target = np.clip(cmd, self.q_est - self.cmd_max_lead, self.q_est + self.cmd_max_lead)
         self.cmd_target = np.clip(self.cmd_target, self.q_lo, self.q_hi)
         self.prev_actions = a
@@ -272,6 +283,7 @@ def main():
     parser.add_argument("--focal", type=float, default=600.0, help="针孔焦距 [px]（检测模式，640x480）")
     parser.add_argument("--detect-alpha", type=float, default=0.4, help="检测目标一阶低通系数（新值权重）")
     parser.add_argument("--detect-deadzone", type=float, default=15.0, help="中心死区 [px]（两轴均在死区内不更新目标）")
+    parser.add_argument("--action-alpha", type=float, default=0.5, help="策略动作一阶低通系数（新值权重，1=关闭）")
     parser.add_argument("--move-time", type=float, default=200.0, help="舵机运动时间 [ms]")
     parser.add_argument("--j4-bias", type=float, default=0.0, help="真机 j4 平视零点偏移 [rad]")
     args = parser.parse_args()
@@ -290,6 +302,7 @@ def main():
         focal=args.focal,
         detect_alpha=args.detect_alpha,
         detect_deadzone_px=args.detect_deadzone,
+        action_alpha=args.action_alpha,
     )
     try:
         rclpy.spin(node)
