@@ -39,6 +39,9 @@ python3 ~/workmate_ws/models/run_gaze.py --detect
 关键行为：
 
 - `--detect` 保留为显式开关：`make simgaze` 的 8 字 demo 依赖它关闭
+- 找猫开关：`--cat-mode`（默认开）；运行中切换：
+  `ros2 topic pub --once /robot/cat_mode std_msgs/msg/Bool "{data: false}"`
+  关闭后空闲态回正前方待机（IDLE），唤醒追脸不受影响
 - 深度分区（`--depth-zones` 默认开）：按基座系距离 `base_dist` 滞回（0.45/0.55），
   近档目标 0.30m / 远档 0.55m；`--no-depth-zones` 回退固定 `--target-depth 0.50`
 - 丢检测 0.5s 内在最后目标点驻留，不会弹回默认点

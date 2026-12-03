@@ -75,6 +75,7 @@ class GazePolicyNode(Node):
         detect_alpha: float = 0.25,
         detect_deadzone_px: float = 15.0,
         action_alpha: float = 0.6,
+        cat_mode: bool = True,
         cat_width: float = 0.20,
         cat_hold: float = 2.0,
         sleep_gap: float = 300.0,
@@ -139,6 +140,8 @@ class GazePolicyNode(Node):
         # 行为状态机（run_gaze 是手臂唯一控制者）：
         # PERSON=唤醒追脸  CAT=盯猫  SEEK=随机找猫  SLEEP=久无猫休眠
         self.person_active = False
+        # 找猫开关：运行时订阅 /robot/cat_mode (Bool)；关=空闲回正前方待机
+        self.cat_mode = bool(cat_mode)
         self.cat_width = float(cat_width)
         self.cat_hold = float(cat_hold)
         self.sleep_gap = float(sleep_gap)
@@ -161,6 +164,7 @@ class GazePolicyNode(Node):
         self.create_subscription(PointStamped, "/person_detection_2d", self._on_detect, 10)
         self.create_subscription(PointStamped, "/cat_detection_2d", self._on_cat, 10)
         self.create_subscription(Bool, "/robot/is_tracking_person", self._on_person_track, 10)
+        self.create_subscription(Bool, "/robot/cat_mode", self._on_cat_mode, 10)
 
         self.create_subscription(Point, "/gaze_target", self._on_target, 10)
         if self.sim:
@@ -208,6 +212,10 @@ class GazePolicyNode(Node):
         if self.person_active:
             self._sleep_until = 0.0
             self.get_logger().info("唤醒：进入人脸跟随（PERSON）")
+
+    def _on_cat_mode(self, msg: Bool):
+        self.cat_mode = bool(msg.data)
+        self.get_logger().info(f"找猫模式 {'开启' if self.cat_mode else '关闭'}")
 
     def _synth_target(self, u, v, box_w, real_width, filt_attr):
         """单帧检测 → 基座系目标点（人脸/猫共用：框宽估深度 + 基座锚定分区）"""
@@ -299,7 +307,7 @@ class GazePolicyNode(Node):
 
     def _sync_expression(self):
         state = self._state_name()
-        expr = {"PERSON": "listening", "SLEEP": "sleep", "SEEK": "seek", "CAT": "seek"}.get(state, "idle")
+        expr = {"PERSON": "listening", "SLEEP": "sleep", "SEEK": "seek", "CAT": "seek", "IDLE": "idle"}.get(state, "idle")
         now = time.monotonic()
         if expr != self._expr_state or now - self._expr_pub_time > 10.0:
             msg = String()
@@ -311,6 +319,8 @@ class GazePolicyNode(Node):
     def _state_name(self):
         if self.person_active:
             return "PERSON"
+        if not self.cat_mode:
+            return "IDLE"
         now = time.monotonic()
         if now < self._sleep_until:
             return "SLEEP"
@@ -326,6 +336,8 @@ class GazePolicyNode(Node):
             # 人脸目标由 _on_detect 维护；丢框 0.5s 内驻留
             return self.target
         if self.detect:
+            if not self.cat_mode:
+                return self._sleep_target  # 找猫关闭：正前方待机
             # 休眠管理：连续 sleep_gap 无猫 → 前方待机 sleep_duration
             if now >= self._sleep_until and now - self.cat_time > self.sleep_gap:
                 self._sleep_until = now + self.sleep_duration
@@ -458,6 +470,12 @@ def main():
     parser.add_argument("--detect-alpha", type=float, default=0.25, help="检测目标一阶低通系数（新值权重）")
     parser.add_argument("--detect-deadzone", type=float, default=15.0, help="中心死区 [px]（死区内不做角度修正，深度仍更新）")
     parser.add_argument("--action-alpha", type=float, default=0.6, help="策略动作一阶低通系数（新值权重，1=关闭）")
+    parser.add_argument(
+        "--cat-mode",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="找猫开关初始值（运行时可发 /robot/cat_mode Bool 切换）",
+    )
     parser.add_argument("--cat-width", type=float, default=0.20, help="猫体宽 [m]（框宽估深度）")
     parser.add_argument("--cat-hold", type=float, default=2.0, help="盯猫保持时长 [s]")
     parser.add_argument("--sleep-gap", type=float, default=300.0, help="连续无猫多久进入休眠 [s]")
@@ -491,6 +509,7 @@ def main():
         detect_alpha=args.detect_alpha,
         detect_deadzone_px=args.detect_deadzone,
         action_alpha=args.action_alpha,
+        cat_mode=args.cat_mode,
         cat_width=args.cat_width,
         cat_hold=args.cat_hold,
         sleep_gap=args.sleep_gap,
