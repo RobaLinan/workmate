@@ -65,10 +65,31 @@ ament_target_dependencies(${PROJECT_NAME}
 )
 
 # ==========================================
+# 4.5 人脸检测节点（YuNet，CPU，不依赖 RKNN）
+# ==========================================
+add_executable(face_detector_node face_detector_node.cpp)
+
+target_include_directories(face_detector_node PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_link_libraries(face_detector_node
+    ${OpenCV_LIBS}
+    Threads::Threads
+)
+
+ament_target_dependencies(face_detector_node
+    rclcpp
+    sensor_msgs
+	cv_bridge
+	ament_index_cpp
+)
+
+# ==========================================
 # 6. 👑 ROS 2 专属安装规则 (Install Rules)
 # ==========================================
 # 必须把可执行文件安装到 ROS 2 的环境目录 (lib/包名) 下，ros2 run 才能找到！
-install(TARGETS ${PROJECT_NAME}
+install(TARGETS ${PROJECT_NAME} face_detector_node
   DESTINATION lib/${PROJECT_NAME}
 )
 

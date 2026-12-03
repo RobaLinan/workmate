@@ -62,7 +62,7 @@ class GazePolicyNode(Node):
         j4_bias: float,
         sim: bool = False,
         detect: bool = False,
-        person_height: float = 0.45,
+        person_height: float = 0.15,
         depth_min: float = 0.18,
         depth_max: float = 0.60,
         depth_alpha: float = 0.15,
@@ -175,7 +175,7 @@ class GazePolicyNode(Node):
         self.detect_time = time.monotonic()
         if not self.detect or self.q_est is None:
             return
-        u, v, box_h = float(msg.point.x), float(msg.point.y), float(msg.point.z)  # z 为检测框宽（与检测节点一致）
+        u, v, box_h = float(msg.point.x), float(msg.point.y), float(msg.point.z)  # z 为检测框宽/脸宽（与检测节点一致）
         if box_h < 10.0:
             return  # 框太小，深度不可信
         # 框高估深度（针孔模型）：Z = f·H / h_px。H 取头肩有效高度。
@@ -335,7 +335,7 @@ def main():
     parser.add_argument("--demo", action="store_true", help="启用前方缓慢 8 字移动目标")
     parser.add_argument("--sim", action="store_true", help="仿真模式：内部运动学身体 + 发布 /joint_states（默认启用 --demo）")
     parser.add_argument("--detect", action="store_true", help="订阅 /person_detection_2d，按方向合成目标点（距离由 --depth-zones 控制）")
-    parser.add_argument("--person-height", type=float, default=0.45, help="肩宽有效宽度 [m]（z=框宽，估深度用；用框高时约 0.30）")
+    parser.add_argument("--person-height", type=float, default=0.15, help="人脸有效宽度 [m]（z=脸宽，估深度用；人体框宽约 0.45，框高约 0.30）")
     parser.add_argument("--depth-min", type=float, default=0.18, help="深度估计下限 [m]（对齐训练 target_r 下限）")
     parser.add_argument("--depth-max", type=float, default=0.60, help="深度估计上限 [m]（对齐训练 target_r 上限）")
     parser.add_argument("--depth-alpha", type=float, default=0.15, help="深度滤波系数")
