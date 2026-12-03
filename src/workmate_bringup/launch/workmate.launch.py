@@ -165,6 +165,22 @@ def generate_launch_description():
             name='robot_bridge',
         ),
 
+        # 5.5 【眼】常驻视觉检测：人脸 → /person_detection_2d；猫(YOLO COCO 15) → /cat_detection_2d
+        #     控制权归 run_gaze.py（唯一手臂控制者），检测节点只发 2D 点
+        Node(
+            package='npu_tracker_node',
+            executable='face_detector_node',
+            name='face_detector_node',
+            output='screen',
+        ),
+        Node(
+            package='npu_tracker_node',
+            executable='npu_tracker_node',
+            name='cat_detector_node',
+            parameters=[{'target_class_id': 15.0, 'output_topic': '/cat_detection_2d'}],
+            output='screen',
+        ),
+
         # 6. 脸
         expression_node,
 

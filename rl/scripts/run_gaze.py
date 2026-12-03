@@ -13,7 +13,7 @@ import rclpy
 from geometry_msgs.msg import Point, PointStamped
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float32
+from std_msgs.msg import Bool, Float32
 
 _CHAIN = (
     ((0.0, 0.0, 0.0521), "z"),
@@ -75,6 +75,12 @@ class GazePolicyNode(Node):
         detect_alpha: float = 0.25,
         detect_deadzone_px: float = 15.0,
         action_alpha: float = 0.6,
+        cat_width: float = 0.20,
+        cat_hold: float = 2.0,
+        sleep_gap: float = 300.0,
+        sleep_duration: float = 1500.0,
+        wander_period: float = 4.0,
+        wander_yaw: float = 1.0,
     ):
         super().__init__("workmate_gaze_node")
         mp = pathlib.Path(model_path)
@@ -130,7 +136,26 @@ class GazePolicyNode(Node):
         self._depth_filt = None
         self._depth_zone = None
         self.detect_time = -1e9
+        # 行为状态机（run_gaze 是手臂唯一控制者）：
+        # PERSON=唤醒追脸  CAT=盯猫  SEEK=随机找猫  SLEEP=久无猫休眠
+        self.person_active = False
+        self.cat_width = float(cat_width)
+        self.cat_hold = float(cat_hold)
+        self.sleep_gap = float(sleep_gap)
+        self.sleep_duration = float(sleep_duration)
+        self.wander_period = float(wander_period)
+        self.wander_yaw = float(wander_yaw)
+        self.cat_time = time.monotonic()
+        self._sleep_until = 0.0
+        self._sleep_target = np.array([-0.45, 0.0, 0.30], dtype=np.float32)
+        self._wander_target = None
+        self._wander_next = 0.0
+        self._cat_seen = False
+        self._depth_filt_cat = None
+        self.cat_target = np.array([-0.42, 0.0, 0.30], dtype=np.float32)
         self.create_subscription(PointStamped, "/person_detection_2d", self._on_detect, 10)
+        self.create_subscription(PointStamped, "/cat_detection_2d", self._on_cat, 10)
+        self.create_subscription(Bool, "/robot/is_tracking_person", self._on_person_track, 10)
 
         self.create_subscription(Point, "/gaze_target", self._on_target, 10)
         if self.sim:
@@ -173,25 +198,28 @@ class GazePolicyNode(Node):
         self.target = np.array([msg.x, msg.y, msg.z], dtype=np.float32)
         self.ext_target_time = time.monotonic()
 
-    def _on_detect(self, msg: PointStamped):
-        self.detect_time = time.monotonic()
-        if not self.detect or self.q_est is None:
-            return
-        u, v, box_h = float(msg.point.x), float(msg.point.y), float(msg.point.z)  # z 为检测框宽/脸宽（与检测节点一致）
-        if box_h < 10.0:
-            return  # 框太小，深度不可信
-        # 框高估深度（针孔模型）：Z = f·H / h_px。H 取头肩有效高度。
-        # --depth-zones（默认）: 深度滞回分区控制目标距离（近 0.30 / 远 0.55）；
-        # --no-depth-zones: 固定目标距离（防观测者反馈环的保守模式）
-        depth = float(np.clip(self.person_height * self.focal / box_h, self.depth_min, self.depth_max))
-        if self._depth_filt is None:
-            self._depth_filt = depth
+    def _on_person_track(self, msg: Bool):
+        self.person_active = bool(msg.data)
+        if self.person_active:
+            self._sleep_until = 0.0
+            self.get_logger().info("唤醒：进入人脸跟随（PERSON）")
+
+    def _synth_target(self, u, v, box_w, real_width, filt_attr):
+        """单帧检测 → 基座系目标点（人脸/猫共用：框宽估深度 + 基座锚定分区）"""
+        if box_w < 10.0:
+            return None  # 框太小，深度不可信
+        depth = float(np.clip(real_width * self.focal / box_w, self.depth_min, self.depth_max))
+        filt = getattr(self, filt_attr)
+        if filt is None:
+            filt = depth
+            fstep = 0.0
         else:
             a = self.depth_alpha
-            tgt_d = (1.0 - a) * self._depth_filt + a * depth
-            self._depth_filt += float(np.clip(tgt_d - self._depth_filt, -0.02, 0.02))
-        # 中心死区只过滤角度修正：已居中时按 0 修正（避免中心附近抖动），
-        # 但目标仍会用当前位姿 + 滤波深度重新合成
+            tgt_d = (1.0 - a) * filt + a * depth
+            fstep = float(np.clip(tgt_d - filt, -0.02, 0.02))
+            filt += fstep
+        setattr(self, filt_attr, filt)
+        # 中心死区只过滤角度修正：已居中时按 0 修正，深度仍更新
         if abs(u - 320.0) < self.detect_deadzone_px and abs(v - self.v_center) < self.detect_deadzone_px:
             alpha = 0.0
             beta = 0.0
@@ -202,7 +230,7 @@ class GazePolicyNode(Node):
         gaze_w = rot @ self.gaze_local
         norm = float(np.linalg.norm(gaze_w))
         if norm < 1e-6:
-            return
+            return None
         gaze_w = gaze_w / norm
         # 左右已按真机实测翻转：画面右 → 视线右转（alpha 原符号导致反向）
         gaze_w = _rot_axis(np.array([0.0, 0.0, 1.0], dtype=np.float32), alpha) @ gaze_w
@@ -211,9 +239,8 @@ class GazePolicyNode(Node):
             gaze_w = _rot_axis(right, beta) @ gaze_w
 
         base_anchor = np.array([0.0, 0.0, 0.28], dtype=np.float32)
-        raw_person_pos = ee + self._depth_filt * gaze_w
-        #base_dist = float(math.hypot(raw_person_pos[0], raw_person_pos[1]))
-        base_dist = float(np.linalg.norm(raw_person_pos - base_anchor))
+        raw_pos = ee + filt * gaze_w
+        base_dist = float(np.linalg.norm(raw_pos - base_anchor))
 
         if self.depth_zones:
             if base_dist < 0.45:
@@ -227,7 +254,16 @@ class GazePolicyNode(Node):
         # 虚拟目标点锚定在固定基座中心，防止 near 躲避时把目标拖回 (0,0) 顶死限位
         ee_proj = float(np.dot(ee - base_anchor, gaze_w))
         t = max(0.15, depth_use - ee_proj)
-        new_target = ee + t * gaze_w
+        return ee + t * gaze_w
+
+    def _on_detect(self, msg: PointStamped):
+        self.detect_time = time.monotonic()
+        if not self.detect or self.q_est is None:
+            return
+        u, v, box_w = float(msg.point.x), float(msg.point.y), float(msg.point.z)
+        new_target = self._synth_target(u, v, box_w, self.person_height, "_depth_filt")
+        if new_target is None:
+            return
         if not self._detect_seen:
             self.target = new_target.astype(np.float32)  # 首帧直接采用
             self._detect_seen = True
@@ -235,13 +271,59 @@ class GazePolicyNode(Node):
             a = self.detect_alpha
             self.target = ((1.0 - a) * self.target + a * new_target).astype(np.float32)
 
+    def _on_cat(self, msg: PointStamped):
+        self.cat_time = time.monotonic()
+        if not self.detect or self.q_est is None:
+            return
+        u, v, box_w = float(msg.point.x), float(msg.point.y), float(msg.point.z)
+        new_target = self._synth_target(u, v, box_w, self.cat_width, "_depth_filt_cat")
+        if new_target is None:
+            return
+        if not self._cat_seen:
+            self.cat_target = new_target.astype(np.float32)
+            self._cat_seen = True
+        else:
+            a = self.detect_alpha
+            self.cat_target = ((1.0 - a) * self.cat_target + a * new_target).astype(np.float32)
+
+    def _random_wander_target(self):
+        yaw = float(np.random.uniform(-self.wander_yaw, self.wander_yaw))
+        r = self.target_depth
+        z = 0.30 + float(np.random.uniform(-0.06, 0.06))
+        return np.array([-r * math.cos(yaw), -r * math.sin(yaw), z], dtype=np.float32)
+
+    def _state_name(self):
+        if self.person_active:
+            return "PERSON"
+        now = time.monotonic()
+        if now < self._sleep_until:
+            return "SLEEP"
+        if now - self.cat_time < self.cat_hold:
+            return "CAT"
+        return "SEEK"
+
     def _get_target(self) -> np.ndarray:
         now = time.monotonic()
         if now - self.ext_target_time < 5.0:
             return self.target
-        if self.detect:
-            # 目标点由 _on_detect 维护（低通后的世界坐标）；丢框即原地驻留
+        if self.person_active:
+            # 人脸目标由 _on_detect 维护；丢框 0.5s 内驻留
             return self.target
+        if self.detect:
+            # 休眠管理：连续 sleep_gap 无猫 → 前方待机 sleep_duration
+            if now >= self._sleep_until and now - self.cat_time > self.sleep_gap:
+                self._sleep_until = now + self.sleep_duration
+                self.cat_time = now  # 醒后再给一个宽限期
+                self.get_logger().info(f"没有猫 {self.sleep_gap:.0f}s，休眠 {self.sleep_duration:.0f}s")
+            if now < self._sleep_until:
+                return self._sleep_target
+            if now - self.cat_time < self.cat_hold:
+                return self.cat_target  # 盯猫
+            # 随机转头找猫
+            if self._wander_target is None or now >= self._wander_next:
+                self._wander_target = self._random_wander_target()
+                self._wander_next = now + self.wander_period
+            return self._wander_target
         if self.demo:
             t = time.monotonic() - self.t0
             x = -0.36 + 0.14 * math.sin(0.35 * t)
@@ -324,8 +406,9 @@ class GazePolicyNode(Node):
                 if (self.detect and self._depth_filt is not None)
                 else ""
             )
+            state_s = f" state={self._state_name()}" if self.detect else ""
             self.get_logger().info(
-                f"tgt=({tgt[0]:+.2f},{tgt[1]:+.2f},{tgt[2]:+.2f}) | err={err_deg:4.1f}deg dist={dist:.2f}m{depth_s} | cmd={[round(float(v), 2) for v in cmd_show]}"
+                f"tgt=({tgt[0]:+.2f},{tgt[1]:+.2f},{tgt[2]:+.2f}) | err={err_deg:4.1f}deg dist={dist:.2f}m{depth_s}{state_s} | cmd={[round(float(v), 2) for v in cmd_show]}"
             )
 
 
@@ -357,6 +440,12 @@ def main():
     parser.add_argument("--detect-alpha", type=float, default=0.25, help="检测目标一阶低通系数（新值权重）")
     parser.add_argument("--detect-deadzone", type=float, default=15.0, help="中心死区 [px]（死区内不做角度修正，深度仍更新）")
     parser.add_argument("--action-alpha", type=float, default=0.6, help="策略动作一阶低通系数（新值权重，1=关闭）")
+    parser.add_argument("--cat-width", type=float, default=0.20, help="猫体宽 [m]（框宽估深度）")
+    parser.add_argument("--cat-hold", type=float, default=2.0, help="盯猫保持时长 [s]")
+    parser.add_argument("--sleep-gap", type=float, default=300.0, help="连续无猫多久进入休眠 [s]")
+    parser.add_argument("--sleep-duration", type=float, default=1500.0, help="休眠时长 [s]")
+    parser.add_argument("--wander-period", type=float, default=4.0, help="找猫随机目标刷新周期 [s]")
+    parser.add_argument("--wander-yaw", type=float, default=1.0, help="找猫左右扫视幅度 [rad]")
     parser.add_argument("--move-time", type=float, default=200.0, help="舵机运动时间 [ms]")
     parser.add_argument("--j4-bias", type=float, default=-0.8, help="真机 j4 平视零点偏移 [rad]")
     args = parser.parse_args()
@@ -384,6 +473,12 @@ def main():
         detect_alpha=args.detect_alpha,
         detect_deadzone_px=args.detect_deadzone,
         action_alpha=args.action_alpha,
+        cat_width=args.cat_width,
+        cat_hold=args.cat_hold,
+        sleep_gap=args.sleep_gap,
+        sleep_duration=args.sleep_duration,
+        wander_period=args.wander_period,
+        wander_yaw=args.wander_yaw,
     )
     try:
         rclpy.spin(node)

@@ -1,6 +1,6 @@
 /*-------------------------------------------
                 检测节点（只发 2D 检测，不发控制指令）
- 发布: /person_detection_2d (geometry_msgs/PointStamped)
+ 发布: output_topic (geometry_msgs/PointStamped，默认 /cat_detection_2d)
        x = 检测框中心 x [px], y = 上 30% 处的目标点 y [px], z = 检测框高 [px]
  控制权归 workmate_rl 策略节点（run_gaze.py --detect 消费本话题）
 -------------------------------------------*/
@@ -29,7 +29,14 @@ class NpuTrackDetectorNode : public rclcpp::Node
 public:
     NpuTrackDetectorNode() : Node("npu_tracker_node")
     {
-        pub_detect_ = this->create_publisher<geometry_msgs::msg::PointStamped>("/person_detection_2d", 10);
+        // 目标类别与输出话题可配：默认找猫(COCO 15)，发 /cat_detection_2d；
+        // 找人体时 -p target_class_id:=0 -p output_topic:=/person_detection_2d
+        this->declare_parameter<double>("target_class_id", 15.0);  // COCO: 15=cat, 0=person
+        target_class_id_ = (int)this->get_parameter("target_class_id").as_double();
+        this->declare_parameter<std::string>("output_topic", "/cat_detection_2d");
+        output_topic_ = this->get_parameter("output_topic").as_string();
+
+        pub_detect_ = this->create_publisher<geometry_msgs::msg::PointStamped>(output_topic_, 10);
 
         sub_image_ = this->create_subscription<sensor_msgs::msg::Image>(
             "/image_raw", rclcpp::SensorDataQoS(),
@@ -72,7 +79,8 @@ public:
         dst_image_.size = model_width_ * model_height_ * 3;
         dst_image_.virt_addr = (unsigned char *)malloc(dst_image_.size);
 
-        RCLCPP_INFO(this->get_logger(), "🚀 检测节点已启动（仅发布 /person_detection_2d），监听 /image_raw ...");
+        RCLCPP_INFO(this->get_logger(), "🚀 检测节点已启动：class=%d topic=%s，监听 /image_raw ...",
+                    target_class_id_, output_topic_.c_str());
     }
 
     ~NpuTrackDetectorNode()
@@ -123,7 +131,7 @@ private:
 
         for (int i = 0; i < od_results.count; i++) {
             object_detect_result *det_result = &(od_results.results[i]);
-            if (det_result->cls_id != 0) continue;  // Person
+            if (det_result->cls_id != target_class_id_) continue;  // 目标类别（默认 15=cat）
 
             int x1 = (int)(det_result->box.left * scale_w);
             int y1 = (int)(det_result->box.top * scale_h);
@@ -204,6 +212,8 @@ private:
     rclcpp::Time last_detect_time_;
     bool show_image_;
     double target_point_ratio_;
+    int target_class_id_;
+    std::string output_topic_;
     cv::Mat vis_buf_;
 };
 
