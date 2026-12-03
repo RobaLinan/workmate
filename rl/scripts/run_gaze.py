@@ -169,6 +169,7 @@ class GazePolicyNode(Node):
         self.create_subscription(PointStamped, "/cat_detection_2d", self._on_cat, 10)
         self.create_subscription(Bool, "/robot/is_tracking_person", self._on_person_track, 10)
         self.create_subscription(Bool, "/robot/cat_mode", self._on_cat_mode, 10)
+        self.create_subscription(Float32, "/cmd/move_time", self._on_move_time, 10)
 
         self.create_subscription(Point, "/gaze_target", self._on_target, 10)
         if self.sim:
@@ -226,6 +227,13 @@ class GazePolicyNode(Node):
         if self.person_active:
             self._sleep_until = 0.0
             self.get_logger().info("唤醒：进入人脸跟随（PERSON）")
+
+    def _on_move_time(self, msg: Float32):
+        mt = float(np.clip(msg.data, 50.0, 1000.0))
+        if abs(mt - self.move_time_ms) > 1e-6:
+            self.move_time_ms = mt
+            self.pub_div = max(1, int(round((self.move_time_ms / 1000.0) / self.dt)))
+            self.get_logger().info(f"move_time -> {mt:.0f}ms (pub {1.0 / (self.dt * self.pub_div):.1f}Hz)")
 
     def _on_cat_mode(self, msg: Bool):
         self.cat_mode = bool(msg.data)

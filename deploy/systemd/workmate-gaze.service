@@ -11,7 +11,7 @@ Environment="ROS_DOMAIN_ID=42"
 WorkingDirectory=/home/firefly/workmate_ws
 # 等 bringup 的相机/bridge 就绪（workmate-core 自身有 5s 预热）
 ExecStartPre=/bin/sleep 5
-ExecStart=/bin/bash -c "source /opt/ros/humble/setup.bash && exec python3 /home/firefly/workmate_ws/models/run_gaze.py --detect --no-cat-mode --person-height 0.063"
+ExecStart=/bin/bash -c "source /opt/ros/humble/setup.bash && exec python3 /home/firefly/workmate_ws/models/run_gaze.py --detect --no-cat-mode --person-height 0.063 --move-time 100"
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
