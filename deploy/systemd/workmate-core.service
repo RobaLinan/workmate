@@ -1,0 +1,29 @@
+[Unit]
+Description=Workmate Robot Core Bringup Service
+# 等网络/声音/ESP32 Agent；等显示管理器（X）就绪后再拉表情与相机栈
+After=network.target microors-agent.service sound.target display-manager.service
+Wants=microors-agent.service
+
+[Service]
+Type=simple
+User=firefly
+Group=firefly
+Environment="ROS_DOMAIN_ID=42"
+WorkingDirectory=/home/firefly/workmate_ws
+
+ExecStartPre=/bin/sleep 5
+
+# 必须用 bash -c 注入 ROS 2 环境。
+# 注意：.xprofile 的圆屏时序逻辑依赖 DISPLAY，必须在 source 之前导出，
+# 否则 xrandr 全失败并盲等 ~51 秒（历史启动慢的根因）。
+ExecStart=/bin/bash -c "export DISPLAY=:0 XAUTHORITY=/home/firefly/.Xauthority; source /home/firefly/.xprofile && exec /home/firefly/workmate_ws/robotup.sh"
+
+# 崩溃自动重启策略：摄像头掉线或节点崩溃时 5 秒后自动拉起
+Restart=on-failure
+RestartSec=5
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
