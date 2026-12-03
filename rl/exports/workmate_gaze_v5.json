@@ -1,0 +1,58 @@
+{
+  "task": "gaze",
+  "checkpoint": "logs/rsl_rl/workmate_gaze/2026-12-03_01-48-15_v5/model_999.pt",
+  "obs_dim": 24,
+  "action_dim": 4,
+  "joint_names": [
+    "joint1",
+    "joint2",
+    "joint3",
+    "joint4"
+  ],
+  "action_limit": [
+    2.5,
+    0.699999988079071,
+    1.25,
+    1.100000023841858
+  ],
+  "action_offset": [
+    0.0,
+    1.0,
+    -0.10000000149011612,
+    0.25
+  ],
+  "target_mode": "gaze",
+  "ik_params": {
+    "L1": 0.169,
+    "L2": 0.127,
+    "X": 0.15,
+    "MIN_X": 0.08,
+    "R_MAX": 0.294,
+    "J4_OFFSET": 0.3
+  },
+  "target_x": 0.18,
+  "alt_z0": 0.1,
+  "obs_layout": [
+    "joint_pos(4)",
+    "joint_vel(4)",
+    "ee_pos(3)",
+    "gaze_dir(3)",
+    "target_pos(3)",
+    "rel_head(3)",
+    "prev_actions(4)"
+  ],
+  "note": "gaze 为增量控制；其余任务为绝对位置控制（URDF 帧）",
+  "action_mode": "pursuit",
+  "action_delta_scale": [
+    0.15,
+    0.1,
+    0.12,
+    0.12
+  ],
+  "cmd_max_lead": 0.35,
+  "gaze_local_axis": [
+    -0.5318607213743555,
+    0.0,
+    -0.8468318446180152
+  ]
+}
