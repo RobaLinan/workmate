@@ -31,8 +31,8 @@ python3 ~/workmate_ws/models/run_gaze.py --detect
 |---|---|---|
 | model | `workmate_gaze_v7.onnx` | 脚本同目录自动查找 |
 | `--j4-bias` | 0.0 | v7 按 1.01 rad 平视标定训练，无需补偿 |
-| `--action-alpha` | 0.6 | 策略动作一阶低通（抑制真机积分振荡） |
-| `--detect-alpha` | 0.25 | 检测目标低通（慢滤波防"逼近-后退"环） |
+| `--action-alpha` | 0.8 | 策略动作一阶低通（抑制真机积分振荡） |
+| `--detect-alpha` | 0.5 | 检测目标低通（慢滤波防"逼近-后退"环） |
 | `--depth-max` | 1.2 | 框宽（脸宽≈0.15m）估深度的上限 |
 | `--v-center` | 160 | 俯仰零点（相机安装/坐姿标定，默认 240 是画面几何中心） |
 | `--sleep-pose` | `0,1.48,-0.18,-0.20` | 睡姿关节角（模型帧）；IDLE/SLEEP 直接锁到这组角，不走策略 |
