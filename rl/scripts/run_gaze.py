@@ -76,6 +76,7 @@ class GazePolicyNode(Node):
         detect_deadzone_px: float = 15.0,
         action_alpha: float = 0.6,
         cat_mode: bool = True,
+        sleep_pose: str = "0.0,1.48,-0.18,-0.20",
         cat_width: float = 0.20,
         cat_hold: float = 2.0,
         sleep_gap: float = 300.0,
@@ -150,9 +151,9 @@ class GazePolicyNode(Node):
         self.wander_yaw = float(wander_yaw)
         self.cat_time = time.monotonic()
         self._sleep_until = 0.0
-        # 待机/休眠目标：启动时按实测位姿生成，保持开机那一刻的指向
+        # 睡姿：显式关节位姿（模型帧），IDLE/SLEEP 直接锁到这组角，不走策略
+        self._sleep_q = np.array([float(v) for v in sleep_pose.split(",")], dtype=np.float32)
         self._sleep_target = None
-        self._hold_q = None
         self._last_state = None
         self._wander_target = None
         self._wander_next = 0.0
@@ -401,11 +402,10 @@ class GazePolicyNode(Node):
         if self.detect and state != self._last_state:
             self._last_state = state
             if state in ("IDLE", "SLEEP"):
-                self._hold_q = self.q_est.copy()
-                self.get_logger().info(f"{state}: 锁定当前关节位姿作为待机/睡姿")
+                self.get_logger().info(f"{state}: 回到睡姿 {np.round(self._sleep_q, 2).tolist()}")
 
-        if self.detect and state in ("IDLE", "SLEEP") and self._hold_q is not None:
-            self.cmd_target = np.clip(self._hold_q, self.q_lo, self.q_hi).astype(np.float32)
+        if self.detect and state in ("IDLE", "SLEEP"):
+            self.cmd_target = np.clip(self._sleep_q, self.q_lo, self.q_hi).astype(np.float32)
         else:
             obs = np.concatenate([self.q_est, self.qd_est, ee, gaze, tgt, rel_head, self.prev_actions]).astype(np.float32)
             a = self.sess.run(None, {"obs": obs[None, :]})[0][0]
@@ -501,6 +501,7 @@ def main():
         default=True,
         help="找猫开关初始值（运行时可发 /robot/cat_mode Bool 切换）",
     )
+    parser.add_argument("--sleep-pose", type=str, default="0.0,1.48,-0.18,-0.20", help="睡姿关节角（模型帧，逗号分隔）")
     parser.add_argument("--cat-width", type=float, default=0.20, help="猫体宽 [m]（框宽估深度）")
     parser.add_argument("--cat-hold", type=float, default=2.0, help="盯猫保持时长 [s]")
     parser.add_argument("--sleep-gap", type=float, default=300.0, help="连续无猫多久进入休眠 [s]")
@@ -508,7 +509,7 @@ def main():
     parser.add_argument("--wander-period", type=float, default=4.0, help="找猫随机目标刷新周期 [s]")
     parser.add_argument("--wander-yaw", type=float, default=1.0, help="找猫左右扫视幅度 [rad]")
     parser.add_argument("--move-time", type=float, default=200.0, help="舵机运动时间 [ms]")
-    parser.add_argument("--j4-bias", type=float, default=-0.8, help="真机 j4 平视零点偏移 [rad]")
+    parser.add_argument("--j4-bias", type=float, default=0.0, help="真机 j4 平视零点偏移 [rad]（v7 冻结值 0.0）")
     args = parser.parse_args()
 
     model = args.model or str(default_model)
@@ -535,6 +536,7 @@ def main():
         detect_deadzone_px=args.detect_deadzone,
         action_alpha=args.action_alpha,
         cat_mode=args.cat_mode,
+        sleep_pose=args.sleep_pose,
         cat_width=args.cat_width,
         cat_hold=args.cat_hold,
         sleep_gap=args.sleep_gap,
