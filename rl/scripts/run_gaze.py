@@ -62,8 +62,8 @@ class GazePolicyNode(Node):
         j4_bias: float,
         sim: bool = False,
         detect: bool = False,
-        person_height: float = 1.65,
-        depth_min: float = 0.30,
+        person_height: float = 0.30,
+        depth_min: float = 0.18,
         depth_max: float = 0.60,
         focal: float = 600.0,
         detect_alpha: float = 0.4,
@@ -165,21 +165,26 @@ class GazePolicyNode(Node):
         if not self.detect or self.q_est is None:
             return
         u, v, box_h = float(msg.point.x), float(msg.point.y), float(msg.point.z)
-        # 中心死区：目标已居中时不更新，抑制中心附近抖动
-        if abs(u - 320.0) < self.detect_deadzone_px and abs(v - 240.0) < self.detect_deadzone_px:
-            return
         if box_h < 10.0:
             return  # 框太小，深度不可信
-        # 框高估深度（针孔模型）：Z = f·H / h_px；限幅在训练目标分布附近
+        # 框高估深度（针孔模型）：Z = f·H / h_px。H 取头肩有效高度（桌面距离下
+        # 画面里只有上半身），限幅到训练目标分布附近。深度每帧都更新——
+        # 否则人正对镜头贴近/后退时（角度在死区内）深度不刷新，无法触发退让
         depth = float(np.clip(self.person_height * self.focal / box_h, self.depth_min, self.depth_max))
         if self._depth_filt is None:
             self._depth_filt = depth
         else:
             a = self.detect_alpha
             self._depth_filt = (1.0 - a) * self._depth_filt + a * depth
+        # 中心死区只过滤角度修正：已居中时按 0 修正（避免中心附近抖动），
+        # 但目标仍会用当前位姿 + 滤波深度重新合成
+        if abs(u - 320.0) < self.detect_deadzone_px and abs(v - 240.0) < self.detect_deadzone_px:
+            alpha = 0.0
+            beta = 0.0
+        else:
+            alpha = math.atan2(u - 320.0, self.focal)
+            beta = math.atan2(240.0 - v, self.focal)
         ee, rot = fk_pose(self.q_est)
-        alpha = math.atan2(u - 320.0, self.focal)
-        beta = math.atan2(240.0 - v, self.focal)
         gaze_w = rot @ self.gaze_local
         norm = float(np.linalg.norm(gaze_w))
         if norm < 1e-6:
@@ -298,12 +303,12 @@ def main():
     parser.add_argument("--demo", action="store_true", help="启用前方缓慢 8 字移动目标")
     parser.add_argument("--sim", action="store_true", help="仿真模式：内部运动学身体 + 发布 /joint_states（默认启用 --demo）")
     parser.add_argument("--detect", action="store_true", help="订阅 /person_detection_2d，用框高估深度合成目标点（视觉追踪验证）")
-    parser.add_argument("--person-height", type=float, default=1.65, help="假定身高 [m]（框高估深度）")
-    parser.add_argument("--depth-min", type=float, default=0.30, help="深度估计下限 [m]")
-    parser.add_argument("--depth-max", type=float, default=0.60, help="深度估计上限 [m]（贴近训练目标分布）")
+    parser.add_argument("--person-height", type=float, default=0.30, help="头肩有效高度 [m]（桌面距离只见上半身，框高估深度）")
+    parser.add_argument("--depth-min", type=float, default=0.18, help="深度估计下限 [m]（对齐训练 target_r 下限）")
+    parser.add_argument("--depth-max", type=float, default=0.60, help="深度估计上限 [m]（对齐训练 target_r 上限）")
     parser.add_argument("--focal", type=float, default=600.0, help="针孔焦距 [px]（640x480）")
     parser.add_argument("--detect-alpha", type=float, default=0.4, help="检测目标一阶低通系数（新值权重）")
-    parser.add_argument("--detect-deadzone", type=float, default=15.0, help="中心死区 [px]（两轴均在死区内不更新目标）")
+    parser.add_argument("--detect-deadzone", type=float, default=15.0, help="中心死区 [px]（死区内不做角度修正，深度仍更新）")
     parser.add_argument("--action-alpha", type=float, default=0.5, help="策略动作一阶低通系数（新值权重，1=关闭）")
     parser.add_argument("--move-time", type=float, default=200.0, help="舵机运动时间 [ms]")
     parser.add_argument("--j4-bias", type=float, default=0.0, help="真机 j4 平视零点偏移 [rad]")
