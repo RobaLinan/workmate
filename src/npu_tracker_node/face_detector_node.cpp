@@ -47,6 +47,9 @@ public:
         param_cb_handle_ = this->add_on_set_parameters_callback(
             std::bind(&FaceDetectorNode::on_param, this, std::placeholders::_1));
 
+        // 限制 OpenCV 线程池：5Hz 推理用 2 线程足够，避免 dnn 默认吃满多核
+        cv::setNumThreads(2);
+
         std::string model_path = ament_index_cpp::get_package_share_directory("npu_tracker_node") +
                                  "/model/face_detection_yunet_2022mar.onnx";
         detector_ = cv::FaceDetectorYN::create(
