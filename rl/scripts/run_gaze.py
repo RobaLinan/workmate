@@ -76,7 +76,7 @@ class GazePolicyNode(Node):
         detect_deadzone_px: float = 15.0,
         action_alpha: float = 0.6,
         cat_mode: bool = True,
-        sleep_pose: str = "0.0,1.48,-0.18,-0.20",
+        sleep_pose: str = "0.0,1.495,-1.194,0.503",
         cat_width: float = 0.20,
         cat_hold: float = 2.0,
         sleep_gap: float = 300.0,
@@ -501,7 +501,7 @@ def main():
         default=True,
         help="找猫开关初始值（运行时可发 /robot/cat_mode Bool 切换）",
     )
-    parser.add_argument("--sleep-pose", type=str, default="0.0,1.48,-0.18,-0.20", help="睡姿关节角（模型帧，逗号分隔）")
+    parser.add_argument("--sleep-pose", type=str, default="0.0,1.495,-1.194,0.503", help="睡姿关节角（模型帧，逗号分隔）")
     parser.add_argument("--cat-width", type=float, default=0.20, help="猫体宽 [m]（框宽估深度）")
     parser.add_argument("--cat-hold", type=float, default=2.0, help="盯猫保持时长 [s]")
     parser.add_argument("--sleep-gap", type=float, default=300.0, help="连续无猫多久进入休眠 [s]")

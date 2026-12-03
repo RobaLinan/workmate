@@ -34,7 +34,8 @@ public:
             "/image_raw", rclcpp::SensorDataQoS(),
             std::bind(&FaceDetectorNode::image_callback, this, std::placeholders::_1));
 
-        this->declare_parameter<double>("detect_period_ms", 100.0);
+        // CPU 保护：YuNet(OpenCV dnn) 在 RK3588 上较吃 CPU，默认 5Hz
+        this->declare_parameter<double>("detect_period_ms", 200.0);
         detect_period_ms_ = this->get_parameter("detect_period_ms").as_double();
         this->declare_parameter<double>("score_threshold", 0.6);
         score_threshold_ = this->get_parameter("score_threshold").as_double();
@@ -42,6 +43,9 @@ public:
         nms_threshold_ = this->get_parameter("nms_threshold").as_double();
         this->declare_parameter<bool>("show_image", false);
         show_image_ = this->get_parameter("show_image").as_bool();
+        // detect_period_ms 支持运行时 ros2 param set，无需重启
+        param_cb_handle_ = this->add_on_set_parameters_callback(
+            std::bind(&FaceDetectorNode::on_param, this, std::placeholders::_1));
 
         std::string model_path = ament_index_cpp::get_package_share_directory("npu_tracker_node") +
                                  "/model/face_detection_yunet_2022mar.onnx";
@@ -57,6 +61,19 @@ public:
     }
 
 private:
+    rcl_interfaces::msg::SetParametersResult on_param(const std::vector<rclcpp::Parameter>& params)
+    {
+        rcl_interfaces::msg::SetParametersResult res;
+        res.successful = true;
+        for (const auto& p : params) {
+            if (p.get_name() == "detect_period_ms") {
+                detect_period_ms_ = p.as_double();
+                RCLCPP_INFO(this->get_logger(), "detect_period_ms -> %.0f", detect_period_ms_);
+            }
+        }
+        return res;
+    }
+
     void image_callback(const sensor_msgs::msg::Image::SharedPtr msg)
     {
         auto now = this->now();
@@ -153,6 +170,7 @@ private:
     double nms_threshold_;
     bool show_image_;
     rclcpp::Time last_detect_time_;
+    rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_handle_;
 };
 
 int main(int argc, char** argv)

@@ -42,9 +42,11 @@ public:
             "/image_raw", rclcpp::SensorDataQoS(),
             std::bind(&NpuTrackDetectorNode::image_callback, this, std::placeholders::_1));
 
-        // 检测限频（NPU 保护）；100ms ≈ 10Hz，供上层追踪用
-        this->declare_parameter<double>("detect_period_ms", 100.0);
+        // 检测限频（NPU/CPU 保护）；默认 5Hz；支持 ros2 param set 运行时调整
+        this->declare_parameter<double>("detect_period_ms", 200.0);
         detect_period_ms_ = this->get_parameter("detect_period_ms").as_double();
+        param_cb_handle_ = this->add_on_set_parameters_callback(
+            std::bind(&NpuTrackDetectorNode::on_param, this, std::placeholders::_1));
         // 调试显示开关：true 时在本地 X（HDMI）弹出检测画面
         this->declare_parameter<bool>("show_image", false);
         show_image_ = this->get_parameter("show_image").as_bool();
@@ -91,6 +93,19 @@ public:
     }
 
 private:
+    rcl_interfaces::msg::SetParametersResult on_param(const std::vector<rclcpp::Parameter>& params)
+    {
+        rcl_interfaces::msg::SetParametersResult res;
+        res.successful = true;
+        for (const auto& p : params) {
+            if (p.get_name() == "detect_period_ms") {
+                detect_period_ms_ = p.as_double();
+                RCLCPP_INFO(this->get_logger(), "detect_period_ms -> %.0f", detect_period_ms_);
+            }
+        }
+        return res;
+    }
+
     void image_callback(const sensor_msgs::msg::Image::SharedPtr msg)
     {
         auto now = this->now();
@@ -215,6 +230,7 @@ private:
     int target_class_id_;
     std::string output_topic_;
     cv::Mat vis_buf_;
+    rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_handle_;
 };
 
 int main(int argc, char **argv)
