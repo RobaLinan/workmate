@@ -58,6 +58,7 @@ class ExpressionType(Enum):
     SLEEP = "sleep"
     LOADING = "loading"
     LISTENING = "listening"
+    SEEK = "seek"
 
 @dataclass
 class EyeState:
@@ -291,6 +292,24 @@ class IdleExpression(BaseExpression):
             pupil_x = right_x + self.right_eye.pupil_offset_x
             pupil_y = eye_center_y + self.right_eye.pupil_offset_y * height_scale_right
             self._draw_gradient_pupil(screen, int(pupil_x), int(pupil_y), PUPIL_RADIUS, height_scale_right)
+
+class SeekExpression(IdleExpression):
+    """找猫/巡视：瞳孔左右缓慢扫视（复用 Idle 的绘制与眨眼）"""
+
+    def __init__(self):
+        super().__init__()
+        self.name = "seek"
+        self.scan_t = 0.0
+
+    def update(self, dt: float):
+        super().update(dt)  # 保留随机眨眼
+        self.scan_t += dt
+        offset = math.sin(self.scan_t * 2.2) * 26.0
+        self.left_eye.target_pupil_x = offset
+        self.right_eye.target_pupil_y = 0.0
+        self.right_eye.target_pupil_x = offset
+        self.left_eye.target_pupil_y = 0.0
+
 
 class HappyExpression(BaseExpression):
     def __init__(self):
@@ -621,6 +640,7 @@ class ExpressionManager:
             ExpressionType.SLEEP: SleepExpression(),
             ExpressionType.LOADING: LoadingExpression(),
             ExpressionType.LISTENING: ListeningExpression(),
+            ExpressionType.SEEK: SeekExpression(),
         }
         self.current_expression = self.expressions[ExpressionType.IDLE]
         self.transition = TransitionState()

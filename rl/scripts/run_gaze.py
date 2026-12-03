@@ -13,7 +13,7 @@ import rclpy
 from geometry_msgs.msg import Point, PointStamped
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Bool, Float32
+from std_msgs.msg import Bool, Float32, String
 
 _CHAIN = (
     ((0.0, 0.0, 0.0521), "z"),
@@ -153,6 +153,11 @@ class GazePolicyNode(Node):
         self._cat_seen = False
         self._depth_filt_cat = None
         self.cat_target = np.array([-0.42, 0.0, 0.30], dtype=np.float32)
+        # 表情联动：SLEEP→sleep、PERSON→listening、SEEK/CAT→seek；
+        # 10s 心跳重发，压过 simple_control 的偶发 sleep/listening 消息
+        self.expr_pub = self.create_publisher(String, "/robot/expression", 10)
+        self._expr_state = None
+        self._expr_pub_time = 0.0
         self.create_subscription(PointStamped, "/person_detection_2d", self._on_detect, 10)
         self.create_subscription(PointStamped, "/cat_detection_2d", self._on_cat, 10)
         self.create_subscription(Bool, "/robot/is_tracking_person", self._on_person_track, 10)
@@ -292,6 +297,17 @@ class GazePolicyNode(Node):
         z = 0.30 + float(np.random.uniform(-0.06, 0.06))
         return np.array([-r * math.cos(yaw), -r * math.sin(yaw), z], dtype=np.float32)
 
+    def _sync_expression(self):
+        state = self._state_name()
+        expr = {"PERSON": "listening", "SLEEP": "sleep", "SEEK": "seek", "CAT": "seek"}.get(state, "idle")
+        now = time.monotonic()
+        if expr != self._expr_state or now - self._expr_pub_time > 10.0:
+            msg = String()
+            msg.data = expr
+            self.expr_pub.publish(msg)
+            self._expr_state = expr
+            self._expr_pub_time = now
+
     def _state_name(self):
         if self.person_active:
             return "PERSON"
@@ -397,6 +413,8 @@ class GazePolicyNode(Node):
             cmd_show = real_cmd
 
         self.step_count += 1
+        if self.detect:
+            self._sync_expression()
         if self.step_count % 20 == 0:
             to_tgt = tgt - ee
             dist = float(np.linalg.norm(to_tgt))
