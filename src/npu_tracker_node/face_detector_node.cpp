@@ -132,8 +132,9 @@ private:
             cv::Rect r((int)(x * sx), (int)(y * sy), (int)(w * sx), (int)(h * sy));
             cv::rectangle(vis, r, cv::Scalar(0, 255, 0), 2);
             cv::circle(vis, cv::Point(r.x + r.width / 2, r.y + r.height / 2), 5, cv::Scalar(0, 0, 255), -1);
-            cv::putText(vis, cv::format("w=%.0f s=%.2f", w, score), cv::Point(8, 24),
-                        cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 255, 255), 2);
+            // 圆形屏可见区是以 (240,240) 为心、半径 240 的内切圆：文字放在圆内上方
+            cv::putText(vis, cv::format("w=%.0f s=%.2f", w, score), cv::Point(130, 60),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 255, 255), 2);
         } else {
             cv::putText(vis, "NO FACE", cv::Point(160, 250), cv::FONT_HERSHEY_SIMPLEX, 1.0,
                         cv::Scalar(0, 0, 255), 2);
