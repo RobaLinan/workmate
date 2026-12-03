@@ -159,7 +159,7 @@ private:
         out.header.frame_id = msg->header.frame_id;
         out.point.x = (double)target_cx;
         out.point.y = (double)target_cy;
-        out.point.z = (double)box_h;
+        out.point.z = (double)box_w;
         pub_detect_->publish(out);
     }
 
