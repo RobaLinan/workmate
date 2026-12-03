@@ -214,11 +214,19 @@ def generate_launch_description():
             output = 'screen',
         ),
 
-        #11. 语音识别
+        #11. 语音识别（Home Assistant Cloud STT）
         Node(
             package='workmate_control',
             executable='asr_node',
             name='asr_node',
+            output = 'screen',
+        ),
+
+        #12. LLM 意图路由 + 动作执行（DeepSeek tool calling + HA TTS）
+        Node(
+            package='workmate_control',
+            executable='voice_router',
+            name='voice_router',
             output = 'screen',
         ),
     ])

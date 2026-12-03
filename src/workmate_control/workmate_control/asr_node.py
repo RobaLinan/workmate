@@ -1,114 +1,105 @@
+import io
+import os
+import wave
+
+import numpy as np
+import requests
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Int16MultiArray, String
-import numpy as np
-import wave
-import time
-import threading
-import dashscope
-from dashscope.audio.asr import Recognition, RecognitionCallback, RecognitionResult
 
-# 1. 静默回调：剥离所有乱码和中间过程
-class WorkmateASRCallback(RecognitionCallback):
-    def __init__(self, logger):
-        self.logger = logger
-        self.final_text = ""
-        self.has_error = False
-        self.done_event = threading.Event()
 
-    def on_event(self, result: RecognitionResult) -> None:
-        # 💡 核心改动：只默默记录最新的文本，绝对不打印中间的“瞎猜”过程
-        sentence = result.get_sentence()
-        if sentence and 'text' in sentence:
-            self.final_text = sentence['text']
+class HaCloudAsrNode(Node):
+    """把 /audio/command 的 16k 单声道 PCM 发给 Home Assistant Cloud STT，
+    识别文本发布到 /voice/user_intent（替代原 DashScope 实现）。"""
 
-    def on_complete(self) -> None:
-        # 彻底识别完了，才放行
-        self.done_event.set()
-
-    def on_close(self) -> None:
-        self.done_event.set()
-
-    def on_error(self, message: str) -> None:
-        self.logger.error(f"❌ 阿里云底层报错: {message}")
-        self.has_error = True
-        self.done_event.set()
-
-# 2. ROS 2 主节点
-class DashScopeASRNode(Node):
     def __init__(self):
-        super().__init__('asr_node')
+        super().__init__("asr_node")
 
-        self.declare_parameter('api_key', 'YOUR_DASHSCOPE_API_KEY')
-        dashscope.api_key = self.get_parameter('api_key').value
+        self.declare_parameter("ha_url", "http://42.193.126.178:8023")
+        self.declare_parameter("ha_token_file", os.path.expanduser("~/secrets/ha.token"))
+        self.declare_parameter("stt_entity", "stt.home_assistant_cloud")
+        self.declare_parameter("language", "zh-CN")
+        self.declare_parameter("timeout_s", 8.0)
 
-        self.wav_path = '/dev/shm/temp_command.wav'
+        self.ha_url = str(self.get_parameter("ha_url").value).rstrip("/")
+        self.stt_entity = str(self.get_parameter("stt_entity").value)
+        self.language = str(self.get_parameter("language").value)
+        self.timeout_s = float(self.get_parameter("timeout_s").value)
+        token_file = str(self.get_parameter("ha_token_file").value)
+        try:
+            with open(token_file, "r", encoding="utf-8") as f:
+                self.ha_token = f.read().strip()
+        except OSError as e:
+            self.get_logger().error(f"读取 HA token 失败: {e}")
+            raise
 
         self.sub_command = self.create_subscription(
-            Int16MultiArray, '/audio/command', self.audio_callback, 10)
-        self.pub_intent = self.create_publisher(String, '/voice/user_intent', 10)
+            Int16MultiArray, "/audio/command", self.audio_callback, 10)
+        self.pub_intent = self.create_publisher(String, "/voice/user_intent", 10)
+        self.pub_expr = self.create_publisher(String, "/robot/expression", 10)
 
-        self.get_logger().info("🚀 DashScope (Paraformer) 静默识别节点已启动，待命中...")
+        self.get_logger().info(
+            f"🎙️ ASR(HA Cloud) 就绪: {self.ha_url} entity={self.stt_entity} lang={self.language}")
 
-    def audio_callback(self, msg):
-        start_time = time.time()
-        
+    def _pcm_to_wav(self, pcm_bytes: bytes, rate: int = 16000) -> bytes:
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(pcm_bytes)
+        return buf.getvalue()
+
+    def _fail(self):
+        m = String()
+        m.data = "confused"
+        self.pub_expr.publish(m)
+
+    def audio_callback(self, msg: Int16MultiArray):
         if not msg.data:
             return
+        pcm = np.asarray(msg.data, dtype=np.int16).tobytes()
+        wav = self._pcm_to_wav(pcm)
 
-        self.get_logger().info(f"🎙️ 接收到指令音频 (长度: {len(msg.data)}), 正在静默上传处理中...")
+        url = f"{self.ha_url}/api/stt/{self.stt_entity}"
+        headers = {
+            "Authorization": f"Bearer {self.ha_token}",
+            "Content-Type": "audio/wav",
+        }
+        try:
+            resp = requests.post(url, params={"language": self.language},
+                                 headers=headers, data=wav, timeout=self.timeout_s)
+        except requests.RequestException as e:
+            self.get_logger().error(f"HA STT 请求失败: {e}")
+            self._fail()
+            return
+
+        if resp.status_code != 200:
+            self.get_logger().error(f"HA STT HTTP {resp.status_code}: {resp.text[:200]}")
+            self._fail()
+            return
 
         try:
-            # 1. 写入内存盘
-            audio_data = np.array(msg.data, dtype=np.int16)
-            with wave.open(self.wav_path, 'wb') as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(16000)
-                wf.writeframes(audio_data.tobytes())
+            text = (resp.json() or {}).get("text", "").strip()
+        except ValueError:
+            self.get_logger().error(f"HA STT 返回非 JSON: {resp.text[:200]}")
+            self._fail()
+            return
 
-            # 2. 依然使用流式模型，但我们在前端表现得像同步文件处理一样
-            callback_handler = WorkmateASRCallback(self.get_logger())
-            recognition = Recognition(model='paraformer-realtime-v2',
-                                      format='wav',
-                                      sample_rate=16000,
-                                      callback=callback_handler)
+        if not text:
+            self.get_logger().info("（STT 未识别到语音，忽略）")
+            return
 
-            recognition.start()
-            
-            with open(self.wav_path, 'rb') as f:
-                while True:
-                    chunk = f.read(3200)
-                    if not chunk:
-                        break
-                    recognition.send_audio_frame(chunk)
-            
-            recognition.stop()
+        self.get_logger().info(f"🗣️ 识别: {text}")
+        out = String()
+        out.data = text
+        self.pub_intent.publish(out)
 
-            # 3. 阻塞等待，给用户一种“正在处理完整文件”的体验
-            is_completed = callback_handler.done_event.wait(timeout=10.0)
-
-            if not is_completed:
-                self.get_logger().warn("⚠️ 识别超时：10秒内未收到完整响应。")
-                return
-
-            # 4. 最终一锤定音的结算输出
-            if not callback_handler.has_error and callback_handler.final_text:
-                cost_time = time.time() - start_time
-                self.get_logger().info(f"🟢 最终识别成功: [{callback_handler.final_text}] (总耗时: {cost_time:.2f}s)")
-                
-                msg_out = String()
-                msg_out.data = callback_handler.final_text
-                self.pub_intent.publish(msg_out)
-            elif not callback_handler.has_error:
-                self.get_logger().warn("⚠️ 识别结束，但文本为空（可能全是静音或白噪音）。")
-
-        except Exception as e:
-            self.get_logger().error(f"❌ 节点发生严重异常: {e}")
 
 def main(args=None):
     rclpy.init(args=args)
-    node = DashScopeASRNode()
+    node = HaCloudAsrNode()
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
@@ -117,5 +108,6 @@ def main(args=None):
         node.destroy_node()
         rclpy.shutdown()
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()

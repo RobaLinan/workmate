@@ -45,3 +45,8 @@ __pycache__/
 rl/assets/
 rl/logs/
 rl/eval_*.mp4
+
+# ========================
+# 6. 本机密钥（HA token / API key）
+# ========================
+secrets/
