@@ -96,6 +96,7 @@ class VoiceRouter(Node):
         self.declare_parameter("ha_token_file", os.path.expanduser("~/secrets/ha.token"))
         self.declare_parameter("tts_platform", "cloud")
         self.declare_parameter("tts_language", "zh-CN")
+        self.declare_parameter("player", "paplay")  # paplay(走 pulse) 或 aplay
         self.declare_parameter("aplay_device", "default")
 
         self.ds_url = str(self.get_parameter("ds_url").value)
@@ -104,6 +105,7 @@ class VoiceRouter(Node):
         self.ha_url = str(self.get_parameter("ha_url").value).rstrip("/")
         self.tts_platform = str(self.get_parameter("tts_platform").value)
         self.tts_language = str(self.get_parameter("tts_language").value)
+        self.player = str(self.get_parameter("player").value)
         self.aplay_device = str(self.get_parameter("aplay_device").value)
 
         self.ds_key = self._read_secret("ds_key_file")
@@ -255,10 +257,17 @@ class VoiceRouter(Node):
             f.write(audio.content)
             src = f.name
         wav = src + ".wav"
+        env = dict(os.environ)
+        env.setdefault("XDG_RUNTIME_DIR", "/run/user/1000")
+        env.setdefault("PULSE_SERVER", "unix:/run/user/1000/pulse/native")
         try:
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-ar", "16000", "-ac", "1", wav],
                            check=True, timeout=10)
-            subprocess.run(["aplay", "-q", "-D", self.aplay_device, wav], check=True, timeout=30)
+            if self.player == "aplay":
+                cmd = ["aplay", "-q", "-D", self.aplay_device, wav]
+            else:
+                cmd = ["paplay", wav]
+            subprocess.run(cmd, check=True, timeout=30, env=env)
         except Exception as e:
             self.get_logger().error(f"播放失败: {e}")
         finally:
