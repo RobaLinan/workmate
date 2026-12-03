@@ -41,6 +41,10 @@ public:
         // 调试显示开关：true 时在本地 X（HDMI）弹出检测画面
         this->declare_parameter<bool>("show_image", false);
         show_image_ = this->get_parameter("show_image").as_bool();
+        // 检测框内取点比例：0=框顶(额头)，1=框底。人贴近时框被裁切、头部占满
+        // 上半幅，0.30 会落在额头；0.40 更接近脸/胸口
+        this->declare_parameter<double>("target_point_ratio", 0.40);
+        target_point_ratio_ = this->get_parameter("target_point_ratio").as_double();
 
         last_detect_time_ = this->now();
 
@@ -130,7 +134,7 @@ private:
             if (area > max_area) {
                 max_area = area;
                 target_cx = (x1 + x2) / 2;
-                target_cy = y1 + (int)((y2 - y1) * 0.30);  // 偏上：脸部/胸口
+                target_cy = y1 + (int)((y2 - y1) * target_point_ratio_);
                 box_h = y2 - y1;
                 best_x1 = x1;
                 best_y1 = y1;
@@ -198,6 +202,7 @@ private:
     double detect_period_ms_;
     rclcpp::Time last_detect_time_;
     bool show_image_;
+    double target_point_ratio_;
     cv::Mat vis_buf_;
 };
 
