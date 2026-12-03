@@ -12,8 +12,9 @@ public:
         init_hardware();
 
         // 2. 声明参数
-        this->declare_parameter("vad_threshold", 100000.0);
         this->declare_parameter("poll_rate_ms", 100);
+        // DoA 安装偏移：0° 在 USB 接口一侧，按实际朝向旋转坐标系
+        this->declare_parameter("doa_mount_offset_deg", 0.0);
 
         // 3. 创建发布器
         pub_doa_ = this->create_publisher<std_msgs::msg::Float32>("mic/doa_angle", 10);
@@ -25,6 +26,7 @@ public:
             [this](const std_msgs::msg::UInt32::SharedPtr msg) { set_led_color(msg->data); });
 
         // 5. 启动定时器执行轮询
+        mount_offset_deg_ = (float)this->get_parameter("doa_mount_offset_deg").as_double();
         int poll_ms = this->get_parameter("poll_rate_ms").as_int();
         timer_ = this->create_wall_timer(
             std::chrono::milliseconds(poll_ms), 
@@ -101,79 +103,50 @@ private:
     void set_led_speed(uint8_t speed) { write_cmd(20, 15, {speed}); }
 
     // --- ROS 回调 ---
+    // 数据源更正（2026-12 实测确认）：
+    //   DOA_VALUE (resid 20 / cmdid 18)：uint16 角度 0-359° + uint16 speech flag
+    //   - 应用层"说话人方向"与固件 VAD 判定；0° 位于 USB 接口一侧
+    //   - 旧的 AEC_AZIMUTH_VALUES (33/75) 是 4 个 AEC 波束方位（固定/粗量化、
+    //     无语音门控）；能量命令 (33/80) 阈值 VAD 为魔数自造——均已弃用
     void timer_callback() {
         try {
-            // 读取能量
-            auto energy_data = read_cmd(33, 80, 17);
-            float energies[4];
-            std::memcpy(energies, energy_data.data(), 16);
+            auto data = read_cmd(20, 18, 5);  // 1 字节状态 + 2+2 字节负载
+            if (data.size() < 4) {
+                return;
+            }
+            uint16_t angle_raw = (uint16_t)(data[0] | (data[1] << 8));
+            uint16_t speech_flag = (uint16_t)(data[2] | (data[3] << 8));
+            bool speaking = (speech_flag != 0);
 
-            float max_e = 0;
-            for(int i=0; i<4; ++i) if(energies[i] > max_e) max_e = energies[i];
-
-            // 判断这一瞬间是否大于阈值
-            bool speaking_instant = (max_e > this->get_parameter("vad_threshold").as_double());
-
-            if (speaking_instant) {
-                // 只要一有声音，立刻重置静音计数器
+            // LED：说话变绿；连续 1 秒静音回待机蓝
+            if (speaking) {
                 silence_counter_ = 0;
-
-                // 【单次触发逻辑】如果之前是安静的，现在变成说话了
                 if (!is_currently_speaking_) {
-                    set_led_color(0x00FF00); // 变绿
+                    set_led_color(0x00FF00);
                     is_currently_speaking_ = true;
                 }
+            } else {
+                silence_counter_++;
+                if (silence_counter_ >= SILENCE_TIMEOUT && is_currently_speaking_) {
+                    set_led_color(0x0000FF);
+                    is_currently_speaking_ = false;
+                }
+            }
 
-                // 读取 DoA (读取角度不需要做防抖，只要有声音就读)
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                auto doa_data = read_cmd(33, 75, 17);
-                float azimuths[4];
-                std::memcpy(azimuths, doa_data.data(), 16);
+            // DoA：说话时更新并发布，静默时保持上一次有效值
+            if (speaking) {
+                float current_deg = (float)angle_raw + mount_offset_deg_;
+                while (current_deg < 0.0f) current_deg += 360.0f;
+                while (current_deg >= 360.0f) current_deg -= 360.0f;
+                smoothed_angle_ = current_deg;
+                auto doa_msg = std_msgs::msg::Float32();
+                doa_msg.data = smoothed_angle_;
+                pub_doa_->publish(doa_msg);
+            }
 
-				// 获取最新计算的角度，并规范化到 0~360
-				float current_deg = azimuths[3] * (180.0f / 3.14159265f);
-				if (current_deg < 0) current_deg += 360.0f;
-				if (current_deg == 0.0f && smoothed_angle_ != -1.0f) {
-					current_deg = smoothed_angle_;
-				}
-
-				if (smoothed_angle_ < 0) {
-					smoothed_angle_ = current_deg; // 第一次直接赋值
-				} else {
-					// 处理 359度 和 1度 这种越过 0度 边界的跳变
-					float diff = current_deg - smoothed_angle_;
-					if (diff > 180.0f) {
-						current_deg -= 360.0f; // 比如当前是359，上一次是1，把当前当成-1来算
-					} else if (diff < -180.0f) {
-						current_deg += 360.0f; // 比如当前是1，上一次是359，把当前当成361来算
-					}
-
-					// EMA 滤波公式
-					smoothed_angle_ = (FILTER_ALPHA * current_deg) + ((1.0f - FILTER_ALPHA) * smoothed_angle_);
-
-					// 算完后再规范化回 0~360
-					if (smoothed_angle_ < 0) smoothed_angle_ += 360.0f;
-					if (smoothed_angle_ >= 360.0f) smoothed_angle_ -= 360.0f;
-				}
-
-				auto doa_msg = std_msgs::msg::Float32();
-				doa_msg.data = smoothed_angle_;
-				pub_doa_->publish(doa_msg);
-
-			} else {
-				// 这一瞬间没声音，累加静音计数器
-				silence_counter_++;
-
-				// 【防抖逻辑】只有当连续 1 秒 (SILENCE_TIMEOUT) 都没声音，且当前灯还是绿色时
-				if (silence_counter_ >= SILENCE_TIMEOUT && is_currently_speaking_) {
-					set_led_color(0x0000FF); // 切回待机蓝光
-					is_currently_speaking_ = false;
-				}
-			}
-
-            // 发布 VAD 原始状态给 ROS
+            // VAD：直接发布固件判定（尾音判停交给 recorder 的 1.2s 逻辑）
             auto vad_msg = std_msgs::msg::Bool();
-            vad_msg.data = is_currently_speaking_;
+            vad_msg.data = speaking;
             pub_vad_->publish(vad_msg);
 
         } catch (...) {
@@ -191,8 +164,8 @@ private:
     bool is_currently_speaking_ = false; // 当前记录的说话状态
     int silence_counter_ = 0;            // 静音计数器
     const int SILENCE_TIMEOUT = 10;      // 10 * 100ms = 1秒的防抖挂起时间
-    float smoothed_angle_ = -1.0f;       // 记录平滑后的角度，-1表示未初始化
-    const float FILTER_ALPHA = 0.2f;
+    float smoothed_angle_ = -1.0f;       // 最近一次有效 DoA
+    float mount_offset_deg_ = 0.0f;      // DoA 安装偏移
 };
 
 int main(int argc, char** argv) {
