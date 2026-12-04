@@ -16,7 +16,7 @@ class HaCloudAsrNode(Node):
     def __init__(self):
         super().__init__("asr_node")
 
-        self.declare_parameter("ha_url", "http://42.193.126.178:8023")
+        self.declare_parameter("ha_url", "http://homeassistant.local:8123/")
         self.declare_parameter("ha_token_file", os.path.expanduser("~/secrets/ha.token"))
         self.declare_parameter("stt_entity", "stt.home_assistant_cloud")
         self.declare_parameter("language", "zh-CN")

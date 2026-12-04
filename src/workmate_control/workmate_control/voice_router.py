@@ -93,7 +93,7 @@ class VoiceRouter(Node):
         self.declare_parameter("ds_url", "https://api.deepseek.com/chat/completions")
         self.declare_parameter("model", "deepseek-flash")
         self.declare_parameter("llm_timeout_s", 15.0)
-        self.declare_parameter("ha_url", "http://42.193.126.178:8023")
+        self.declare_parameter("ha_url", "http://homeassistant.local:8123/")
         self.declare_parameter("ha_token_file", os.path.expanduser("~/secrets/ha.token"))
         self.declare_parameter("tts_platform", "cloud")
         self.declare_parameter("tts_language", "zh-CN")
