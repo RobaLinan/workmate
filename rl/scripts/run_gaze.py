@@ -13,7 +13,7 @@ import rclpy
 from geometry_msgs.msg import Point, PointStamped
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Bool, Float32, String
+from std_msgs.msg import Bool, Float32
 
 _CHAIN = (
     ((0.0, 0.0, 0.0521), "z"),
@@ -80,8 +80,6 @@ class GazePolicyNode(Node):
         sleep_ramp_s: float = 3.0,
         cat_width: float = 0.20,
         cat_hold: float = 2.0,
-        sleep_gap: float = 300.0,
-        sleep_duration: float = 1500.0,
         wander_period: float = 4.0,
         wander_yaw: float = 1.0,
     ):
@@ -139,20 +137,19 @@ class GazePolicyNode(Node):
         self._depth_filt = None
         self._depth_zone = None
         self.detect_time = -1e9
-        # 行为状态机（run_gaze 是手臂唯一控制者）：
-        # PERSON=唤醒追脸  CAT=盯猫  SEEK=随机找猫  SLEEP=久无猫休眠
+        # 执行层状态机（决策/表情/睡眠由 simple_control 下发，本节点只动手臂）：
+        # PERSON=追脸  CAT=盯猫  SEEK=随机找猫  PARK=睡姿保持
         self.person_active = False
-        # 找猫开关：运行时订阅 /robot/cat_mode (Bool)；关=空闲回正前方待机
+        # 找猫开关：运行时订阅 /robot/cat_mode (Bool)
         self.cat_mode = bool(cat_mode)
         self.cat_width = float(cat_width)
         self.cat_hold = float(cat_hold)
-        self.sleep_gap = float(sleep_gap)
-        self.sleep_duration = float(sleep_duration)
         self.wander_period = float(wander_period)
         self.wander_yaw = float(wander_yaw)
         self.cat_time = time.monotonic()
-        self._sleep_until = 0.0
-        # 睡姿：显式关节位姿（模型帧），IDLE/SLEEP 锁到这组角，不走策略；
+        # 睡姿保持指令（/robot/sleep Bool）；默认 True：启动即待机睡姿
+        self.sleep_mode = True
+        # 睡姿：显式关节位姿（模型帧），PARK 锁到这组角，不走策略；
         # 进入时从当前位姿按 smoothstep 斜坡过渡，避免瞬间跳变
         self._sleep_q = np.array([float(v) for v in sleep_pose.split(",")], dtype=np.float32)
         self.sleep_ramp_s = float(sleep_ramp_s)
@@ -166,11 +163,7 @@ class GazePolicyNode(Node):
         self._cat_seen = False
         self._depth_filt_cat = None
         self.cat_target = np.array([-0.42, 0.0, 0.30], dtype=np.float32)
-        # 表情联动：SLEEP→sleep、PERSON→listening、SEEK/CAT→seek；
-        # 10s 心跳重发，压过 simple_control 的偶发 sleep/listening 消息
-        self.expr_pub = self.create_publisher(String, "/robot/expression", 10)
-        self._expr_state = None
-        self._expr_pub_time = 0.0
+        self.create_subscription(Bool, "/robot/sleep", self._on_sleep, 10)
         self.create_subscription(PointStamped, "/person_detection_2d", self._on_detect, 10)
         self.create_subscription(PointStamped, "/cat_detection_2d", self._on_cat, 10)
         self.create_subscription(Bool, "/robot/is_tracking_person", self._on_person_track, 10)
@@ -231,8 +224,13 @@ class GazePolicyNode(Node):
     def _on_person_track(self, msg: Bool):
         self.person_active = bool(msg.data)
         if self.person_active:
-            self._sleep_until = 0.0
             self.get_logger().info("唤醒：进入人脸跟随（PERSON）")
+
+    def _on_sleep(self, msg: Bool):
+        new = bool(msg.data)
+        if new != self.sleep_mode:
+            self.get_logger().info(f"sleep 指令 -> {new}")
+        self.sleep_mode = new
 
     def _on_move_time(self, msg: Float32):
         mt = float(np.clip(msg.data, 50.0, 1000.0))
@@ -333,26 +331,14 @@ class GazePolicyNode(Node):
         z = 0.30 + float(np.random.uniform(-0.06, 0.06))
         return np.array([-r * math.cos(yaw), -r * math.sin(yaw), z], dtype=np.float32)
 
-    def _sync_expression(self):
-        state = self._state_name()
-        expr = {"PERSON": "listening", "SLEEP": "sleep", "SEEK": "seek", "CAT": "seek", "IDLE": "sleep"}.get(state, "idle")
-        now = time.monotonic()
-        if expr != self._expr_state or now - self._expr_pub_time > 10.0:
-            msg = String()
-            msg.data = expr
-            self.expr_pub.publish(msg)
-            self._expr_state = expr
-            self._expr_pub_time = now
-
     def _state_name(self):
+        if self.sleep_mode:
+            return "PARK"
         if self.person_active:
             return "PERSON"
         if not self.cat_mode:
-            return "IDLE"
-        now = time.monotonic()
-        if now < self._sleep_until:
-            return "SLEEP"
-        if now - self.cat_time < self.cat_hold:
+            return "PARK"
+        if time.monotonic() - self.cat_time < self.cat_hold:
             return "CAT"
         return "SEEK"
 
@@ -364,14 +350,7 @@ class GazePolicyNode(Node):
             # 人脸目标由 _on_detect 维护；丢框 0.5s 内驻留
             return self.target
         if self.detect:
-            if not self.cat_mode:
-                return self._sleep_target if self._sleep_target is not None else self.target  # 找猫关闭：保持开机指向
-            # 休眠管理：连续 sleep_gap 无猫 → 前方待机 sleep_duration
-            if now >= self._sleep_until and now - self.cat_time > self.sleep_gap:
-                self._sleep_until = now + self.sleep_duration
-                self.cat_time = now  # 醒后再给一个宽限期
-                self.get_logger().info(f"没有猫 {self.sleep_gap:.0f}s，休眠 {self.sleep_duration:.0f}s")
-            if now < self._sleep_until:
+            if self.sleep_mode or not self.cat_mode:
                 return self._sleep_target if self._sleep_target is not None else self.target
             if now - self.cat_time < self.cat_hold:
                 return self.cat_target  # 盯猫
@@ -410,16 +389,18 @@ class GazePolicyNode(Node):
         gaze = rot @ self.gaze_local
         rel_head = rot.T @ (tgt - ee)
 
-        # IDLE/SLEEP：直接锁关节位姿（不走策略）——视线目标约束不了的姿态冗余
+        # PARK：直接锁关节位姿（不走策略）——视线目标约束不了的姿态冗余
         # 进入时从当前位姿按 smoothstep 斜坡过渡到睡姿
         state = self._state_name() if self.detect else None
         if self.detect and state != self._last_state:
             self._last_state = state
-            if state in ("IDLE", "SLEEP"):
+            if state == "PARK":
                 self.get_logger().info(
-                    f"{state}: 斜坡回睡姿 {np.round(self._sleep_q, 2).tolist()} ({self.sleep_ramp_s:.1f}s)")
+                    f"PARK: 斜坡回睡姿 {np.round(self._sleep_q, 2).tolist()} ({self.sleep_ramp_s:.1f}s)")
+            else:
+                self.get_logger().info(f"state -> {state}")
 
-        if self.detect and state in ("IDLE", "SLEEP"):
+        if self.detect and state == "PARK":
             # 睡姿是手写直接位姿，不受策略训练限幅（q_lo/q_hi）约束
             hold_q = self._sleep_q.astype(np.float32)
             if not self._hold_active:
@@ -480,8 +461,6 @@ class GazePolicyNode(Node):
             cmd_show = real_cmd
 
         self.step_count += 1
-        if self.detect:
-            self._sync_expression()
         if self.step_count % 20 == 0:
             to_tgt = tgt - ee
             dist = float(np.linalg.norm(to_tgt))
@@ -537,8 +516,6 @@ def main():
     parser.add_argument("--sleep-ramp", type=float, default=3.0, help="进入睡姿的 smoothstep 斜坡时长 [s]（0=直接跳）")
     parser.add_argument("--cat-width", type=float, default=0.20, help="猫体宽 [m]（框宽估深度）")
     parser.add_argument("--cat-hold", type=float, default=2.0, help="盯猫保持时长 [s]")
-    parser.add_argument("--sleep-gap", type=float, default=300.0, help="连续无猫多久进入休眠 [s]")
-    parser.add_argument("--sleep-duration", type=float, default=1500.0, help="休眠时长 [s]")
     parser.add_argument("--wander-period", type=float, default=4.0, help="找猫随机目标刷新周期 [s]")
     parser.add_argument("--wander-yaw", type=float, default=1.0, help="找猫左右扫视幅度 [rad]")
     parser.add_argument("--move-time", type=float, default=200.0, help="舵机运动时间 [ms]")
@@ -573,8 +550,6 @@ def main():
         sleep_ramp_s=args.sleep_ramp,
         cat_width=args.cat_width,
         cat_hold=args.cat_hold,
-        sleep_gap=args.sleep_gap,
-        sleep_duration=args.sleep_duration,
         wander_period=args.wander_period,
         wander_yaw=args.wander_yaw,
     )
