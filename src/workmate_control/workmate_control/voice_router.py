@@ -3,6 +3,7 @@ import os
 import subprocess
 import tempfile
 import threading
+from urllib.parse import urlsplit
 
 import requests
 import rclpy
@@ -254,7 +255,12 @@ class VoiceRouter(Node):
             if not url:
                 self.get_logger().error(f"TTS 无 url 返回: {r.text[:200]}")
                 return
-            audio = requests.get(url, headers={"Authorization": f"Bearer {self.ha_token}"}, timeout=10.0)
+            # HA 经反向代理访问时会返回内网 url（机器人在外网不可达），统一改走公网入口
+            parts = urlsplit(url)
+            fetch_url = f"{self.ha_url}{parts.path}"
+            if parts.query:
+                fetch_url += f"?{parts.query}"
+            audio = requests.get(fetch_url, headers={"Authorization": f"Bearer {self.ha_token}"}, timeout=10.0)
             audio.raise_for_status()
         except Exception as e:
             self.get_logger().error(f"TTS 请求失败: {e}")
