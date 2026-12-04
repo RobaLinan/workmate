@@ -15,6 +15,8 @@ public:
         this->declare_parameter("poll_rate_ms", 100);
         // DoA 安装偏移：0° 在 USB 接口一侧，按实际朝向旋转坐标系
         this->declare_parameter("doa_mount_offset_deg", 0.0);
+        // VAD 能量阈值：静音恒 0，说话 1e6~1e7
+        this->declare_parameter("vad_threshold", 100000.0);
 
         // 3. 创建发布器
         pub_doa_ = this->create_publisher<std_msgs::msg::Float32>("mic/doa_angle", 10);
@@ -27,6 +29,7 @@ public:
 
         // 5. 启动定时器执行轮询
         mount_offset_deg_ = (float)this->get_parameter("doa_mount_offset_deg").as_double();
+        vad_threshold_ = (float)this->get_parameter("vad_threshold").as_double();
         int poll_ms = this->get_parameter("poll_rate_ms").as_int();
         timer_ = this->create_wall_timer(
             std::chrono::milliseconds(poll_ms), 
@@ -103,11 +106,11 @@ private:
     void set_led_speed(uint8_t speed) { write_cmd(20, 15, {speed}); }
 
     // --- ROS 回调 ---
-    // 数据源更正（2026-12 实测确认）：
-    //   DOA_VALUE (resid 20 / cmdid 18)：uint16 角度 0-359° + uint16 speech flag
-    //   - 应用层"说话人方向"与固件 VAD 判定；0° 位于 USB 接口一侧
-    //   - 旧的 AEC_AZIMUTH_VALUES (33/75) 是 4 个 AEC 波束方位（固定/粗量化、
-    //     无语音门控）；能量命令 (33/80) 阈值 VAD 为魔数自造——均已弃用
+    // 数据源（2026-12-04 实测）：
+    //   DOA_VALUE (20/18)：uint16 角度 0-359° + uint16 speech flag
+    //   - 本机固件 speech flag 恒为 0（死位，说话时也不翻转）；角度静默时保持旧值
+    //   - AEC_AZIMUTH_VALUES (33/75) 只是 4 个固定波束方位，与说话人方向无关
+    //   - VAD 用波束能量 (33/80)：静音恒 0，说话 1e6~1e7，阈值 vad_threshold
     void timer_callback() {
         try {
             auto data = read_cmd(20, 18, 5);  // 1 字节状态 + 2+2 字节负载
@@ -116,7 +119,16 @@ private:
             }
             uint16_t angle_raw = (uint16_t)(data[0] | (data[1] << 8));
             uint16_t speech_flag = (uint16_t)(data[2] | (data[3] << 8));
-            bool speaking = (speech_flag != 0);
+
+            auto energy_data = read_cmd(33, 80, 17);
+            float energies[4];
+            std::memcpy(energies, energy_data.data(), 16);
+            float max_energy = 0.0f;
+            for (int i = 0; i < 4; ++i) {
+                if (energies[i] > max_energy) max_energy = energies[i];
+            }
+
+            bool speaking = (speech_flag != 0) || (max_energy > vad_threshold_);
 
             // LED：说话变绿；连续 1 秒静音回待机蓝
             if (speaking) {
@@ -166,6 +178,7 @@ private:
     const int SILENCE_TIMEOUT = 10;      // 10 * 100ms = 1秒的防抖挂起时间
     float smoothed_angle_ = -1.0f;       // 最近一次有效 DoA
     float mount_offset_deg_ = 0.0f;      // DoA 安装偏移
+    float vad_threshold_ = 100000.0f;    // VAD 波束能量阈值
 };
 
 int main(int argc, char** argv) {
