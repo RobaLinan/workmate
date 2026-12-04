@@ -54,6 +54,7 @@ class ExpressionType(Enum):
     LOADING = "loading"
     LISTENING = "listening"
     SEEK = "seek"
+    SPEAKING = "speaking"
 
 
 @dataclass
@@ -441,6 +442,27 @@ class ListeningExpression(IdleExpression):
         ])
 
 
+class SpeakingExpression(IdleExpression):
+    """说话：嘴巴一开一合（TTS 播放期间）"""
+
+    def __init__(self):
+        super().__init__()
+        self.name = "speaking"
+
+    def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
+        self._face(screen)
+        bob = math.sin(self.t * 1.6) * 1.5
+        blink = self._blink_value()
+        self._blush_pair(screen, 120)
+        for ex in (CX - EYE_DX, CX + EYE_DX):
+            self._eye_open(screen, ex, EYE_Y + bob, look=self.gaze, blink=blink, shine=1.1)
+        # 快开合 + 慢包络，读起来像说话而不是机械开合
+        openness = 0.5 + 0.5 * math.sin(self.t * 12.0 + math.sin(self.t * 3.1) * 2.0)
+        mouth = pygame.Rect(0, 0, 32, int(8 + 22 * openness))
+        mouth.center = (CX, MOUTH_Y + 4 + int(bob))
+        pygame.draw.ellipse(screen, INK, mouth)
+
+
 class ExpressionManager:
     def __init__(self):
         self.expressions = {
@@ -454,6 +476,7 @@ class ExpressionManager:
             ExpressionType.LOADING: LoadingExpression(),
             ExpressionType.LISTENING: ListeningExpression(),
             ExpressionType.SEEK: SeekExpression(),
+            ExpressionType.SPEAKING: SpeakingExpression(),
         }
         self.current_expression = self.expressions[ExpressionType.IDLE]
         self.transition = TransitionState()
@@ -530,5 +553,5 @@ __all__ = [
     'ExpressionType', 'ExpressionManager', 'BaseExpression', 'IdleExpression',
     'HappyExpression', 'SadExpression', 'SurprisedExpression', 'AngryExpression',
     'ConfusedExpression', 'SleepExpression', 'LoadingExpression', 'ListeningExpression',
-    'SCREEN_SIZE', 'FPS', 'BG_COLOR',
+    'SpeakingExpression', 'SCREEN_SIZE', 'FPS', 'BG_COLOR',
 ]

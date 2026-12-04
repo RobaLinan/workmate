@@ -7,7 +7,7 @@ ROS2 机器人表情节点
 接收表情名称字符串，实时切换表情
 
 表情名称:
-    idle, happy, sad, surprised, angry, confused, sleep, loading, listening, seek
+    idle, happy, sad, surprised, angry, confused, sleep, loading, listening, seek, speaking
 """
 
 import pygame
@@ -52,7 +52,7 @@ class RobotExpressionNode(Node):
         
         self.get_logger().info('🤖 Robot Expression Node 已启动')
         self.get_logger().info('📡 订阅话题: /robot/expression')
-        self.get_logger().info('可用表情: idle, happy, sad, surprised, angry, confused, sleep, loading, listening, seek')
+        self.get_logger().info('可用表情: idle, happy, sad, surprised, angry, confused, sleep, loading, listening, seek, speaking')
         
     def expression_callback(self, msg: String):
         """表情切换回调"""
@@ -66,7 +66,7 @@ class RobotExpressionNode(Node):
             self.get_logger().info(f'😊 表情切换: {expression_name}')
         else:
             self.get_logger().warn(f'❓ 未知表情: {expression_name}')
-            self.get_logger().warn('可用表情: idle, happy, sad, surprised, angry, confused, sleep, loading, listening, seek')
+            self.get_logger().warn('可用表情: idle, happy, sad, surprised, angry, confused, sleep, loading, listening, seek, speaking')
     
     def init_pygame(self):
         """初始化 pygame"""

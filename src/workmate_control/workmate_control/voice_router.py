@@ -12,7 +12,7 @@ from std_msgs.msg import Bool, String
 
 ALLOWED_EXPR = [
     "idle", "happy", "sad", "surprised", "angry", "confused",
-    "sleep", "loading", "listening", "seek",
+    "sleep", "loading", "listening", "seek", "speaking",
 ]
 
 TOOLS = [
@@ -238,6 +238,8 @@ class VoiceRouter(Node):
         t.start()
 
     def _say_worker(self, text: str):
+        # 播放期间切说话表情；结束后回到 listening（gaze 心跳会在 10s 内接管回真实状态）
+        self._expr("speaking")
         headers = {"Authorization": f"Bearer {self.ha_token}", "Content-Type": "application/json"}
         try:
             r = requests.post(
@@ -265,6 +267,7 @@ class VoiceRouter(Node):
             audio.raise_for_status()
         except Exception as e:
             self.get_logger().error(f"TTS 请求失败: {e}")
+            self._expr("confused")
             return
 
         with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
@@ -274,6 +277,7 @@ class VoiceRouter(Node):
         env = dict(os.environ)
         env.setdefault("XDG_RUNTIME_DIR", "/run/user/1000")
         env.setdefault("PULSE_SERVER", "unix:/run/user/1000/pulse/native")
+        ok = False
         try:
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-ar", "16000", "-ac", "1", wav],
                            check=True, timeout=10)
@@ -282,6 +286,7 @@ class VoiceRouter(Node):
             else:
                 cmd = ["paplay", wav]
             subprocess.run(cmd, check=True, timeout=30, env=env)
+            ok = True
         except Exception as e:
             self.get_logger().error(f"播放失败: {e}")
         finally:
@@ -290,6 +295,7 @@ class VoiceRouter(Node):
                     os.unlink(p)
                 except OSError:
                     pass
+        self._expr("listening" if ok else "confused")
 
 
 def main(args=None):
