@@ -96,6 +96,7 @@ class VoiceRouter(Node):
         self.declare_parameter("ha_token_file", os.path.expanduser("~/secrets/ha.token"))
         self.declare_parameter("tts_platform", "cloud")
         self.declare_parameter("tts_language", "zh-CN")
+        self.declare_parameter("tts_voice", "zh-CN-YunxiaNeural")
         self.declare_parameter("player", "paplay")  # paplay(走 pulse) 或 aplay
         self.declare_parameter("aplay_device", "default")
 
@@ -105,6 +106,7 @@ class VoiceRouter(Node):
         self.ha_url = str(self.get_parameter("ha_url").value).rstrip("/")
         self.tts_platform = str(self.get_parameter("tts_platform").value)
         self.tts_language = str(self.get_parameter("tts_language").value)
+        self.tts_voice = str(self.get_parameter("tts_voice").value)
         self.player = str(self.get_parameter("player").value)
         self.aplay_device = str(self.get_parameter("aplay_device").value)
 
@@ -239,7 +241,12 @@ class VoiceRouter(Node):
             r = requests.post(
                 f"{self.ha_url}/api/tts_get_url",
                 headers=headers,
-                json={"platform": self.tts_platform, "message": text, "language": self.tts_language},
+                json={
+                    "platform": self.tts_platform,
+                    "message": text,
+                    "language": self.tts_language,
+                    "options": {"voice": self.tts_voice},
+                },
                 timeout=10.0,
             )
             r.raise_for_status()
