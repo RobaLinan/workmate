@@ -19,8 +19,8 @@ class MicroRosBridge(Node):
             JointState, '/esp_joint_states', self.esp_state_cb, qos_profile_sensor_data)
         self.state_pub = self.create_publisher(JointState, '/joint_states', 10)
 
-        # 初始指令缓存区
-        self.cmd_buffer = [0.0, 1.5, -1.2, 0.5] # 初始台地
+        # 初始指令缓存区（初始台地 = run_gaze 默认睡姿，保证启动位姿与睡眠一致）
+        self.cmd_buffer = [0.0, 1.9980530738830566, -1.9980530738830566, 1.0053097009658813]
         self.move_time = 1000.0 # 默认移动时间 (毫秒)，数值越小速度越快
         self.manual_cmd_updated = False
 

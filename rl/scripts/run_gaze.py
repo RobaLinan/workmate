@@ -469,7 +469,9 @@ class GazePolicyNode(Node):
             real_cmd[3] = float(np.clip(real_cmd[3] + self.j4_bias, -0.95, 2.2))
             if self.step_count % self.pub_div == 0:
                 changed = self.last_pub is None or float(np.max(np.abs(real_cmd - self.last_pub))) > 2e-3
-                if changed:
+                # 每 2s 强制重发一次：防止 bridge 重启时发初始台地后，静默保持的目标被覆盖
+                force = self.step_count % 40 == 0
+                if changed or force:
                     self.last_pub = real_cmd.copy()
                     for pub, val in zip(self.pubs, real_cmd):
                         pub.publish(Float32(data=float(val)))
