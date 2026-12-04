@@ -148,7 +148,7 @@ def generate_launch_description():
             package='xvf3800_ros2',
             executable='xvf_control_node',
             name='xvf_spatial_node',
-            parameters=[{'vad_threshold': 250000.0}]
+            parameters=[{'vad_threshold': 1000000.0}]
         ),
 
         # 4. 【听】音频流节点

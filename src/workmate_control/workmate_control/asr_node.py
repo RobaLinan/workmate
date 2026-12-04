@@ -66,6 +66,11 @@ class HaCloudAsrNode(Node):
         headers = {
             "Authorization": f"Bearer {self.ha_token}",
             "Content-Type": "audio/wav",
+            # HA STT REST API 必需的元数据头（缺失会 400: Missing X-Speech-Content header）
+            "X-Speech-Content": (
+                "format=wav; codec=pcm; sample_rate=16000; bit_rate=16; "
+                f"channel=1; language={self.language}"
+            ),
         }
         try:
             resp = requests.post(url, params={"language": self.language},

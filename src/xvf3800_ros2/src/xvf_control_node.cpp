@@ -3,13 +3,18 @@
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/u_int32.hpp>
 #include <libusb-1.0/libusb.h>
+#include <chrono>
+#include <cstring>
 #include <vector>
 
 class XVF3800ControlNode : public rclcpp::Node {
 public:
-    XVF3800ControlNode() : Node("xvf3800_control_node"), dev_handle_(nullptr), ctx_(nullptr) {
-        // 1. 初始化硬件
-        init_hardware();
+    XVF3800ControlNode() : Node("xvf3800_control_node"), ctx_(nullptr), dev_handle_(nullptr) {
+        // 1. 初始化 libusb 并尽力打开设备（失败不崩溃，定时器里重试）
+        if (libusb_init(&ctx_) < 0) throw std::runtime_error("libusb init failed");
+        if (!open_device()) {
+            RCLCPP_WARN(this->get_logger(), "XVF3800 未就绪，等待设备出现...");
+        }
 
         // 2. 声明参数
         this->declare_parameter("poll_rate_ms", 100);
@@ -21,10 +26,11 @@ public:
         // 3. 创建发布器
         pub_doa_ = this->create_publisher<std_msgs::msg::Float32>("mic/doa_angle", 10);
         pub_vad_ = this->create_publisher<std_msgs::msg::Bool>("mic/is_speaking", 10);
+        pub_energy_ = this->create_publisher<std_msgs::msg::Float32>("mic/beam_energy", 10);
 
         // 4. 创建订阅器（用于控制 LED）
         sub_led_color_ = this->create_subscription<std_msgs::msg::UInt32>(
-            "mic/set_led_color", 10, 
+            "mic/set_led_color", 10,
             [this](const std_msgs::msg::UInt32::SharedPtr msg) { set_led_color(msg->data); });
 
         // 5. 启动定时器执行轮询
@@ -32,40 +38,55 @@ public:
         vad_threshold_ = (float)this->get_parameter("vad_threshold").as_double();
         int poll_ms = this->get_parameter("poll_rate_ms").as_int();
         timer_ = this->create_wall_timer(
-            std::chrono::milliseconds(poll_ms), 
+            std::chrono::milliseconds(poll_ms),
             std::bind(&XVF3800ControlNode::timer_callback, this));
 
         RCLCPP_INFO(this->get_logger(), "XVF3800 智能控制节点已上线！");
     }
 
     ~XVF3800ControlNode() {
-        if (dev_handle_) {
-            set_led_effect(0); // 退出时关灯
-            libusb_release_interface(dev_handle_, 3);
-	    libusb_attach_kernel_driver(dev_handle_, 3);
-            libusb_close(dev_handle_);
-        }
+        close_device();
         if (ctx_) libusb_exit(ctx_);
     }
 
 private:
-    // --- 硬件操作底层 ---
-    void init_hardware() {
-        if (libusb_init(&ctx_) < 0) throw std::runtime_error("libusb init failed");
+    // --- 设备打开/关闭（支持 USB 重新枚举后重连）---
+    bool open_device() {
+        if (dev_handle_) return true;
         dev_handle_ = libusb_open_device_with_vid_pid(ctx_, 0x2886, 0x001A);
-        if (!dev_handle_) throw std::runtime_error("Device not found! Check udev rules.");
-        
+        if (!dev_handle_) return false;
+
         if (libusb_kernel_driver_active(dev_handle_, 3) == 1) libusb_detach_kernel_driver(dev_handle_, 3);
-        libusb_claim_interface(dev_handle_, 3);
-        
-		write_cmd(35, 19, {6, 3});
-        set_led_color(0x0000FF); // 初始蓝光
-        set_led_effect(1); 
-		set_led_speed(1);
+        if (libusb_claim_interface(dev_handle_, 3) < 0) {
+            libusb_close(dev_handle_);
+            dev_handle_ = nullptr;
+            return false;
+        }
+
+        write_cmd(35, 19, {6, 3});
+        set_led_color(0x0000FF);  // 初始蓝光
+        set_led_effect(1);
+        set_led_speed(1);
+        is_currently_speaking_ = false;
+        silence_counter_ = 0;
+        disconnect_logged_ = false;
+        RCLCPP_INFO(this->get_logger(), "XVF3800 已连接");
+        return true;
     }
 
+    void close_device() {
+        if (!dev_handle_) return;
+        set_led_effect(0);  // 退出时关灯
+        libusb_release_interface(dev_handle_, 3);
+        libusb_attach_kernel_driver(dev_handle_, 3);
+        libusb_close(dev_handle_);
+        dev_handle_ = nullptr;
+    }
+
+    // --- 硬件操作底层 ---
     void write_cmd(uint16_t resid, uint16_t cmdid, const std::vector<uint8_t>& payload) {
-        libusb_control_transfer(dev_handle_, 0x40, 0, cmdid, resid, 
+        if (!dev_handle_) return;
+        libusb_control_transfer(dev_handle_, 0x40, 0, cmdid, resid,
                                const_cast<unsigned char*>(payload.data()), payload.size(), 100);
     }
 
@@ -97,7 +118,7 @@ private:
     }
 
     void set_led_color(uint32_t hex) {
-        std::vector<uint8_t> p = { (uint8_t)(hex & 0xFF), (uint8_t)((hex >> 8) & 0xFF), 
+        std::vector<uint8_t> p = { (uint8_t)(hex & 0xFF), (uint8_t)((hex >> 8) & 0xFF),
                                    (uint8_t)((hex >> 16) & 0xFF), (uint8_t)((hex >> 24) & 0xFF) };
         write_cmd(20, 16, p);
     }
@@ -112,7 +133,18 @@ private:
     //   - AEC_AZIMUTH_VALUES (33/75) 只是 4 个固定波束方位，与说话人方向无关
     //   - VAD 用波束能量 (33/80)：静音恒 0，说话 1e6~1e7，阈值 vad_threshold
     void timer_callback() {
+        if (!dev_handle_) {
+            auto now = std::chrono::steady_clock::now();
+            if (now - last_reconnect_tp_ < std::chrono::seconds(1)) return;
+            last_reconnect_tp_ = now;
+            open_device();
+            return;
+        }
+
         try {
+            // 阈值支持 ros2 param set 在线调整（调参不用重启）
+            vad_threshold_ = (float)this->get_parameter("vad_threshold").as_double();
+
             auto data = read_cmd(20, 18, 5);  // 1 字节状态 + 2+2 字节负载
             if (data.size() < 4) {
                 return;
@@ -129,6 +161,10 @@ private:
             }
 
             bool speaking = (speech_flag != 0) || (max_energy > vad_threshold_);
+
+            auto energy_msg = std_msgs::msg::Float32();
+            energy_msg.data = max_energy;
+            pub_energy_->publish(energy_msg);
 
             // LED：说话变绿；连续 1 秒静音回待机蓝
             if (speaking) {
@@ -162,7 +198,12 @@ private:
             pub_vad_->publish(vad_msg);
 
         } catch (...) {
-            RCLCPP_WARN(this->get_logger(), "硬件通信抖动...");
+            // USB 设备重新枚举后旧句柄会一直失败：丢弃句柄，等定时器重连
+            if (!disconnect_logged_) {
+                RCLCPP_WARN(this->get_logger(), "USB 通信中断（设备可能重新枚举），等待重连...");
+                disconnect_logged_ = true;
+            }
+            close_device();
         }
     }
 
@@ -171,6 +212,7 @@ private:
     libusb_device_handle* dev_handle_;
     rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr pub_doa_;
     rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr pub_vad_;
+    rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr pub_energy_;
     rclcpp::Subscription<std_msgs::msg::UInt32>::SharedPtr sub_led_color_;
     rclcpp::TimerBase::SharedPtr timer_;
     bool is_currently_speaking_ = false; // 当前记录的说话状态
@@ -179,6 +221,8 @@ private:
     float smoothed_angle_ = -1.0f;       // 最近一次有效 DoA
     float mount_offset_deg_ = 0.0f;      // DoA 安装偏移
     float vad_threshold_ = 100000.0f;    // VAD 波束能量阈值
+    bool disconnect_logged_ = false;
+    std::chrono::steady_clock::time_point last_reconnect_tp_{};
 };
 
 int main(int argc, char** argv) {

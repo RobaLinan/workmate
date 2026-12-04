@@ -35,6 +35,7 @@ class WakeWordNode(Node):
         self.is_speaking = False
         self.is_awake = False
         self.last_speech_t = 0.0
+        self.last_vad_rx = 0.0
         self.was_gated_on = False
         # 预录缓冲：进入语音段时补喂，避免丢词头（1024 样点 ≈ 64ms/块）
         self.preroll = collections.deque(maxlen=12)
@@ -51,6 +52,7 @@ class WakeWordNode(Node):
             f"threshold={self.wake_threshold}），正在监听...")
 
     def vad_callback(self, msg):
+        self.last_vad_rx = time.monotonic()
         self.is_speaking = msg.data
         if msg.data:
             self.last_speech_t = time.monotonic()
@@ -58,11 +60,13 @@ class WakeWordNode(Node):
     def audio_callback(self, msg):
         audio_chunk = np.array(msg.data, dtype=np.int16)
 
-        if not self.vad_gate:
+        now = time.monotonic()
+        # VAD 节点掉线时（2s 无消息）退化为常开推理，避免唤醒彻底失效
+        vad_alive = (now - self.last_vad_rx) < 2.0
+        if not self.vad_gate or not vad_alive:
             self._infer(audio_chunk)
             return
 
-        now = time.monotonic()
         gated_on = self.is_speaking or (now - self.last_speech_t) < self.vad_hold_s
 
         if gated_on and not self.was_gated_on:
