@@ -238,8 +238,21 @@ class VoiceRouter(Node):
         t.start()
 
     def _say_worker(self, text: str):
-        # 播放期间切说话表情；结束后回到 listening（gaze 心跳会在 10s 内接管回真实状态）
+        # 播放期间切说话表情，并每秒续发一次，避免被 gaze 的 10s 表情心跳打断
         self._expr("speaking")
+        stop = threading.Event()
+
+        def _keep(stop_event=stop):
+            while not stop_event.wait(1.0):
+                self._expr("speaking")
+
+        threading.Thread(target=_keep, daemon=True).start()
+        try:
+            self._say_worker_body(text)
+        finally:
+            stop.set()
+
+    def _say_worker_body(self, text: str):
         headers = {"Authorization": f"Bearer {self.ha_token}", "Content-Type": "application/json"}
         try:
             r = requests.post(
