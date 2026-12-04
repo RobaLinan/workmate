@@ -76,7 +76,8 @@ class GazePolicyNode(Node):
         detect_deadzone_px: float = 15.0,
         action_alpha: float = 0.6,
         cat_mode: bool = True,
-        sleep_pose: str = "0.0,1.495,-1.194,0.503",
+        sleep_pose: str = "0.0,1.9980530738830566,-1.9980530738830566,1.0053097009658813",
+        sleep_ramp_s: float = 3.0,
         cat_width: float = 0.20,
         cat_hold: float = 2.0,
         sleep_gap: float = 300.0,
@@ -151,8 +152,13 @@ class GazePolicyNode(Node):
         self.wander_yaw = float(wander_yaw)
         self.cat_time = time.monotonic()
         self._sleep_until = 0.0
-        # 睡姿：显式关节位姿（模型帧），IDLE/SLEEP 直接锁到这组角，不走策略
+        # 睡姿：显式关节位姿（模型帧），IDLE/SLEEP 锁到这组角，不走策略；
+        # 进入时从当前位姿按 smoothstep 斜坡过渡，避免瞬间跳变
         self._sleep_q = np.array([float(v) for v in sleep_pose.split(",")], dtype=np.float32)
+        self.sleep_ramp_s = float(sleep_ramp_s)
+        self._hold_active = False
+        self._hold_ramp_from = None
+        self._hold_ramp_t = 0.0
         self._sleep_target = None
         self._last_state = None
         self._wander_target = None
@@ -405,16 +411,30 @@ class GazePolicyNode(Node):
         rel_head = rot.T @ (tgt - ee)
 
         # IDLE/SLEEP：直接锁关节位姿（不走策略）——视线目标约束不了的姿态冗余
-        # 在这里彻底固定：待机姿态 = 进入该状态那一刻的实测关节角
+        # 进入时从当前位姿按 smoothstep 斜坡过渡到睡姿
         state = self._state_name() if self.detect else None
         if self.detect and state != self._last_state:
             self._last_state = state
             if state in ("IDLE", "SLEEP"):
-                self.get_logger().info(f"{state}: 回到睡姿 {np.round(self._sleep_q, 2).tolist()}")
+                self.get_logger().info(
+                    f"{state}: 斜坡回睡姿 {np.round(self._sleep_q, 2).tolist()} ({self.sleep_ramp_s:.1f}s)")
 
         if self.detect and state in ("IDLE", "SLEEP"):
-            self.cmd_target = np.clip(self._sleep_q, self.q_lo, self.q_hi).astype(np.float32)
+            # 睡姿是手写直接位姿，不受策略训练限幅（q_lo/q_hi）约束
+            hold_q = self._sleep_q.astype(np.float32)
+            if not self._hold_active:
+                self._hold_active = True
+                self._hold_ramp_from = self.q_est.copy()
+                self._hold_ramp_t = 0.0
+            if self._hold_ramp_t < self.sleep_ramp_s:
+                self._hold_ramp_t += self.dt
+                u = min(1.0, self._hold_ramp_t / max(self.sleep_ramp_s, 1e-3))
+                s = u * u * (3.0 - 2.0 * u)
+                self.cmd_target = (self._hold_ramp_from + (hold_q - self._hold_ramp_from) * s).astype(np.float32)
+            else:
+                self.cmd_target = hold_q
         else:
+            self._hold_active = False
             obs = np.concatenate([self.q_est, self.qd_est, ee, gaze, tgt, rel_head, self.prev_actions]).astype(np.float32)
             a = self.sess.run(None, {"obs": obs[None, :]})[0][0]
             a = np.clip(a, -1.0, 1.0)
@@ -509,7 +529,10 @@ def main():
         default=True,
         help="找猫开关初始值（运行时可发 /robot/cat_mode Bool 切换）",
     )
-    parser.add_argument("--sleep-pose", type=str, default="0.0,1.495,-1.194,0.503", help="睡姿关节角（模型帧，逗号分隔）")
+    parser.add_argument("--sleep-pose", type=str,
+                        default="0.0,1.9980530738830566,-1.9980530738830566,1.0053097009658813",
+                        help="睡姿关节角（模型帧，逗号分隔）")
+    parser.add_argument("--sleep-ramp", type=float, default=3.0, help="进入睡姿的 smoothstep 斜坡时长 [s]（0=直接跳）")
     parser.add_argument("--cat-width", type=float, default=0.20, help="猫体宽 [m]（框宽估深度）")
     parser.add_argument("--cat-hold", type=float, default=2.0, help="盯猫保持时长 [s]")
     parser.add_argument("--sleep-gap", type=float, default=300.0, help="连续无猫多久进入休眠 [s]")
@@ -545,6 +568,7 @@ def main():
         action_alpha=args.action_alpha,
         cat_mode=args.cat_mode,
         sleep_pose=args.sleep_pose,
+        sleep_ramp_s=args.sleep_ramp,
         cat_width=args.cat_width,
         cat_hold=args.cat_hold,
         sleep_gap=args.sleep_gap,

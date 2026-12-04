@@ -35,7 +35,8 @@ python3 ~/workmate_ws/models/run_gaze.py --detect
 | `--detect-alpha` | 0.5 | 检测目标低通（慢滤波防"逼近-后退"环） |
 | `--depth-max` | 1.2 | 框宽（脸宽≈0.15m）估深度的上限 |
 | `--v-center` | 160 | 俯仰零点（相机安装/坐姿标定，默认 240 是画面几何中心） |
-| `--sleep-pose` | `0,1.48,-0.18,-0.20` | 睡姿关节角（模型帧）；IDLE/SLEEP 直接锁到这组角，不走策略 |
+| `--sleep-pose` | `0,2.0,-2.0,1.005` | 睡姿关节角（模型帧）；IDLE/SLEEP 锁到该位姿，不走策略 |
+| `--sleep-ramp` | `3.0` | 进入睡姿的 smoothstep 斜坡时长 [s]（0=直接跳） |
 
 关键行为：
 
