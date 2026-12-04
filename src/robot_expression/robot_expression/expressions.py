@@ -1,52 +1,47 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ROS2 机器人表情系统 - 表情绘制模块 (图章缓存极致优化版)
-基于v2的蓝紫渐变科技风格
+ROS2 机器人表情系统 - 表情绘制模块（简单可爱扁平风）
+
+暖米色圆脸 + 深棕大眼睛 + 粉腮红；无渐变、无扫描线，纯扁平形状。
+对外接口与原版一致：ExpressionType / ExpressionManager / SCREEN_SIZE / FPS / BG_COLOR。
+所有动画基于内部累计时间 self.t（不依赖 pygame.time.get_ticks），便于离线渲染预览。
 """
 
-import pygame
 import math
 import random
 from dataclasses import dataclass
-from typing import Tuple, List, Callable, Optional
-from enum import Enum, auto
+from typing import Optional
+from enum import Enum
+
+import pygame
 
 # ==================== 配置参数 ====================
 SCREEN_SIZE = 480
-FPS = 30  # 👈 优化后可以轻松开到 30 或 60 帧
+FPS = 30
 
-# 颜色配置 (科技感冷色调渐变)
-BG_COLOR = (15, 18, 25)  # 深蓝黑背景
+# 配色（暖色、低饱和）
+BG_COLOR = (12, 11, 10)        # 圆外角落，与机身黑边融合
+FACE_COLOR = (255, 246, 230)   # 暖米色脸
+INK = (67, 51, 44)             # 深棕主笔画
+INK_SOFT = (158, 132, 118)     # 次要笔画
+BLUSH = (255, 148, 158)        # 腮红
+PINK = (255, 122, 140)
+BLUE = (122, 176, 235)         # 眼泪
+YELLOW = (255, 214, 120)       # 星星
 
-# 眼球渐变颜色
-EYE_CENTER_COLOR = (250, 252, 255)
-EYE_MID_COLOR = (200, 220, 240)
-EYE_EDGE_COLOR = (120, 140, 170)
+# 布局
+CX = SCREEN_SIZE // 2
+CY = SCREEN_SIZE // 2
+FACE_R = SCREEN_SIZE // 2 - 2
+EYE_DX = 85                    # 双眼中心相对屏幕中线偏移
+EYE_Y = 212                    # 眼中心 y
+EYE_W = 104
+EYE_H = 124
+MOUTH_Y = 336
+BLUSH_X = 122
+BLUSH_Y = 300
 
-# 光晕颜色
-EYE_GLOW_CENTER = (150, 200, 255, 40)
-EYE_GLOW_EDGE = (100, 120, 200, 20)
-
-# 瞳孔渐变颜色
-PUPIL_CENTER = (8, 10, 15)
-PUPIL_MID = (25, 35, 55)
-PUPIL_EDGE = (45, 60, 90)
-
-# 虹膜彩色环
-IRIS_COLOR = (80, 120, 200, 60)
-IRIS_GLOW = (120, 180, 255, 30)
-
-# 高光颜色
-PUPIL_HIGHLIGHT = (255, 255, 255, 220)
-EYE_REFLECTION = (200, 230, 255, 100)
-
-# 眼睛位置和大小
-EYE_Y_OFFSET = -30
-EYE_DISTANCE = 140
-EYE_RADIUS = 75
-PUPIL_RADIUS = 32
-IRIS_RADIUS = 40
 
 class ExpressionType(Enum):
     IDLE = "idle"
@@ -60,573 +55,391 @@ class ExpressionType(Enum):
     LISTENING = "listening"
     SEEK = "seek"
 
-@dataclass
-class EyeState:
-    blink_progress: float = 0.0 
-    is_blinking: bool = False
-    blink_speed: float = 0.15
-    pupil_offset_x: float = 0.0
-    pupil_offset_y: float = 0.0
-    target_pupil_x: float = 0.0
-    target_pupil_y: float = 0.0
-    transition_progress: float = 1.0 
 
 @dataclass
 class TransitionState:
     from_expression: Optional[ExpressionType] = None
     to_expression: ExpressionType = ExpressionType.IDLE
-    progress: float = 1.0 
-    duration: float = 0.3 
+    progress: float = 1.0
+    duration: float = 0.3
     is_transitioning: bool = False
 
+
 class BaseExpression:
-    """表情基类 - 包含高度优化的图章缓存渲染器"""
-    
-    # 全类共享的表面缓存，极大降低CPU消耗
+    """表情基类：扁平绘制工具 + 累计时钟"""
+
     _surface_cache = {}
-    
+    _fonts = {}
+
     def __init__(self, name: str):
         self.name = name
-        self.left_eye = EyeState()
-        self.right_eye = EyeState()
-        self.start_time = pygame.time.get_ticks()
-        
+        self.t = 0.0
+
     def reset(self):
-        self.start_time = pygame.time.get_ticks()
-        self.left_eye = EyeState()
-        self.right_eye = EyeState()
-        
+        self.t = 0.0
+
     def update(self, dt: float):
-        pass
-    
+        self.t += dt
+
     def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
         pass
-    
-    def _lerp_color(self, color1, color2, t):
-        if len(color1) == 4 and len(color2) == 4:
-            return (
-                int(color1[0] + (color2[0] - color1[0]) * t),
-                int(color1[1] + (color2[1] - color1[1]) * t),
-                int(color1[2] + (color2[2] - color1[2]) * t),
-                int(color1[3] + (color2[3] - color1[3]) * t)
-            )
-        return (
-            int(color1[0] + (color2[0] - color1[0]) * t),
-            int(color1[1] + (color2[1] - color1[1]) * t),
-            int(color1[2] + (color2[2] - color1[2]) * t)
-        )
-    
-    # ================= 核心优化区：图章生成器 =================
 
-    def _get_cached_eye(self, radius: int) -> pygame.Surface:
-        key = f"eye_{radius}"
-        if key not in self._surface_cache:
-            eye_size = radius * 2 + 4
-            surf = pygame.Surface((eye_size, eye_size), pygame.SRCALPHA)
-            num_rings = 30
-            for i in range(num_rings, -1, -1):
-                t = i / num_rings
-                r = int(radius * t)
-                if t < 0.5:
-                    color = self._lerp_color(EYE_CENTER_COLOR, EYE_MID_COLOR, t * 2)
-                else:
-                    color = self._lerp_color(EYE_MID_COLOR, EYE_EDGE_COLOR, (t - 0.5) * 2)
-                pygame.draw.circle(surf, color, (radius + 2, radius + 2), r)
+    # ---------- 基础绘制 ----------
+
+    def _face(self, screen: pygame.Surface):
+        screen.fill(BG_COLOR)
+        pygame.draw.circle(screen, FACE_COLOR, (CX, CY), FACE_R)
+
+    def _line(self, screen, color, p0, p1, width):
+        pygame.draw.line(screen, color, p0, p1, width)
+        r = max(1, width // 2)
+        pygame.draw.circle(screen, color, p0, r)
+        pygame.draw.circle(screen, color, p1, r)
+
+    def _arc(self, screen, color, cx, cy, rx, ry, a0, a1, width):
+        """圆头粗弧线：沿椭圆角度铺圆点，端点自然圆角"""
+        steps = max(10, int(abs(a1 - a0) / 4))
+        r = max(2, width // 2)
+        for i in range(steps + 1):
+            ang = math.radians(a0 + (a1 - a0) * i / steps)
+            x = int(cx + rx * math.cos(ang))
+            y = int(cy + ry * math.sin(ang))
+            pygame.draw.circle(screen, color, (x, y), r)
+
+    def _eye_open(self, screen, ex, ey, w=EYE_W, h=EYE_H, look=(0.0, 0.0), blink=0.0, shine=1.0):
+        if blink > 0.86:
+            self._line(screen, INK, (int(ex - w / 2 + 6), int(ey)),
+                       (int(ex + w / 2 - 6), int(ey)), 14)
+            return
+        hh = max(12, int(h * (1.0 - 0.9 * blink)))
+        rect = pygame.Rect(0, 0, w, hh)
+        rect.center = (int(ex), int(ey))
+        pygame.draw.ellipse(screen, INK, rect)
+        hx = ex - w * 0.17 + look[0]
+        hy = ey - hh * 0.22 + look[1]
+        pygame.draw.circle(screen, (255, 255, 255),
+                           (int(hx), int(hy)), max(6, int(w * 0.13 * shine)))
+        pygame.draw.circle(screen, (255, 255, 255),
+                           (int(ex + w * 0.20 + look[0] * 0.7),
+                            int(ey + hh * 0.22 + look[1] * 0.7)),
+                           max(3, int(w * 0.055 * shine)))
+
+    def _mouth_smile(self, screen, w=36, depth=9, width=10, y=MOUTH_Y):
+        self._arc(screen, INK, CX, y - depth, w // 2, depth, 20, 160, width)
+
+    def _mouth_frown(self, screen, w=30, depth=8, width=10, y=MOUTH_Y):
+        self._arc(screen, INK, CX, y + depth, w // 2, depth, 200, 340, width)
+
+    def _mouth_flat(self, screen, y=MOUTH_Y, w=24):
+        self._line(screen, INK, (CX - w // 2, y), (CX + w // 2, y), 9)
+
+    def _blush_stamp(self, alpha):
+        key = ("blush", int(alpha))
+        surf = self._surface_cache.get(key)
+        if surf is None:
+            surf = pygame.Surface((80, 40), pygame.SRCALPHA)
+            pygame.draw.ellipse(surf, (*BLUSH, int(alpha)), pygame.Rect(0, 0, 80, 40))
             self._surface_cache[key] = surf
-        return self._surface_cache[key]
+        return surf
 
-    def _get_cached_pupil(self, scaled_radius: int, show_highlight: bool) -> pygame.Surface:
-        key = f"pupil_{scaled_radius}_{show_highlight}"
-        if key not in self._surface_cache:
-            surf = pygame.Surface((scaled_radius * 4, scaled_radius * 4), pygame.SRCALPHA)
-            pupil_center = scaled_radius * 2
-            
-            iris_rings = 8
-            scale_factor = scaled_radius / PUPIL_RADIUS if PUPIL_RADIUS else 1
-            for i in range(iris_rings, -1, -1):
-                t = i / iris_rings
-                r = int(IRIS_RADIUS * t * scale_factor)
-                alpha = int(40 * (1 - t * 0.5))
-                color = (int(60 + 40 * t), int(100 + 60 * t), int(180 + 50 * t), alpha)
-                pygame.draw.circle(surf, color, (pupil_center, pupil_center), r)
-            
-            pupil_rings = 15
-            for i in range(pupil_rings, -1, -1):
-                t = i / pupil_rings
-                r = int(scaled_radius * t)
-                if t < 0.4:
-                    color = self._lerp_color(PUPIL_CENTER, PUPIL_MID, t / 0.4)
-                else:
-                    color = self._lerp_color(PUPIL_MID, PUPIL_EDGE, (t - 0.4) / 0.6)
-                pygame.draw.circle(surf, color, (pupil_center, pupil_center), r)
-            
-            if show_highlight:
-                hx = pupil_center + int(scaled_radius * 0.35)
-                hy = pupil_center - int(scaled_radius * 0.35)
-                pygame.draw.circle(surf, (255, 255, 255, 200), (hx, hy), int(6 * scale_factor))
-                pygame.draw.circle(surf, (200, 230, 255, 120), (hx + 3, hy + 3), int(3 * scale_factor))
-            
-            self._surface_cache[key] = surf
-        return self._surface_cache[key]
+    def _blush_pair(self, screen, alpha=90):
+        s = self._blush_stamp(alpha)
+        screen.blit(s, (CX - BLUSH_X - 40, BLUSH_Y - 20))
+        screen.blit(s, (CX + BLUSH_X - 40, BLUSH_Y - 20))
 
-    def _get_cached_glow(self, glow_radius: int, alpha_mult: float) -> pygame.Surface:
-        key = f"glow_{glow_radius}_{alpha_mult:.2f}"
-        if key not in self._surface_cache:
-            surf = pygame.Surface((glow_radius * 2, glow_radius * 2), pygame.SRCALPHA)
-            for r in range(glow_radius, 0, -2):
-                t = r / glow_radius
-                alpha = int(25 * (1 - t) * alpha_mult)
-                color = (
-                    int(120 + 60 * (1 - t)),
-                    int(150 + 80 * (1 - t)),
-                    int(220 + 35 * (1 - t)),
-                    max(0, min(255, alpha))
-                )
-                pygame.draw.circle(surf, color, (glow_radius, glow_radius), r)
-            self._surface_cache[key] = surf
-        return self._surface_cache[key]
+    def _sparkle(self, screen, x, y, size, alpha):
+        s = int(size)
+        surf = pygame.Surface((s * 2 + 2, s * 2 + 2), pygame.SRCALPHA)
+        c = s + 1
+        pts = []
+        for k in range(8):
+            ang = math.pi / 2 + k * math.pi / 4
+            r = s if k % 2 == 0 else s * 0.32
+            pts.append((c + r * math.cos(ang), c + r * math.sin(ang)))
+        pygame.draw.polygon(surf, (*YELLOW, max(0, min(255, int(alpha)))), pts)
+        screen.blit(surf, (int(x - c), int(y - c)))
 
-    # ================= 高速绘制接口 =================
+    def _font(self, size):
+        if size not in BaseExpression._fonts:
+            BaseExpression._fonts[size] = pygame.font.SysFont(None, size)
+        return BaseExpression._fonts[size]
 
-    def _draw_radial_gradient_eye(self, screen: pygame.Surface, center_x: int, center_y: int, 
-                                   radius: int, height_scale: float = 1.0, 
-                                   color_offset: Tuple[int, int, int] = (0, 0, 0)):
-        base_surf = self._get_cached_eye(radius)
-        w = base_surf.get_width()
-        h = int(base_surf.get_height() * height_scale)
-        if h < 1: h = 1  # 防止缩放报错
-        
-        surf_to_draw = pygame.transform.scale(base_surf, (w, h)) if height_scale != 1.0 else base_surf
-        screen.blit(surf_to_draw, (center_x - w // 2, center_y - h // 2))
-    
-    def _draw_gradient_pupil(self, screen: pygame.Surface, center_x: int, center_y: int, 
-                              base_radius: int, height_scale: float = 1.0,
-                              pupil_scale: float = 1.0, show_highlight: bool = True):
-        scaled_radius = int(base_radius * pupil_scale)
-        base_surf = self._get_cached_pupil(scaled_radius, show_highlight)
-        
-        w = base_surf.get_width()
-        h = int(base_surf.get_height() * height_scale)
-        if h < 1: h = 1
-        
-        surf_to_draw = pygame.transform.scale(base_surf, (w, h)) if height_scale != 1.0 else base_surf
-        screen.blit(surf_to_draw, (center_x - w // 2, center_y - h // 2))
-    
-    def _draw_eye_glow(self, screen: pygame.Surface, center_x: int, center_y: int, 
-                       glow_radius: int, alpha_mult: float = 1.0):
-        surf = self._get_cached_glow(glow_radius, alpha_mult)
-        screen.blit(surf, (center_x - glow_radius, center_y - glow_radius))
+    def _glyph(self, screen, ch, x, y, size, color, alpha=255):
+        text = self._font(size).render(ch, True, color)
+        text.set_alpha(alpha)
+        screen.blit(text, (int(x), int(y)))
 
-# ----------------- 以下表情逻辑保持原样 -----------------
 
 class IdleExpression(BaseExpression):
+    """待机：呼吸浮动 + 随机眨眼 + 眼神游移"""
+
     def __init__(self):
         super().__init__("idle")
-        self.next_blink_time = self._get_next_blink_time()
-        self.blink_duration = 200
-        self.blink_start_time = 0
-        self.next_gaze_time = self._get_next_gaze_time()
-        
-    def _get_next_blink_time(self) -> int:
-        return pygame.time.get_ticks() + random.randint(2000, 6000)
-    
-    def _get_next_gaze_time(self) -> int:
-        return pygame.time.get_ticks() + random.randint(1500, 4000)
-    
+        self._reset_timers()
+
+    def _reset_timers(self):
+        self.next_blink = random.uniform(1.8, 4.5)
+        self.blink_t = -1.0
+        self.blink_dur = 0.18
+        self.next_gaze = random.uniform(1.2, 3.0)
+        self.gaze = (0.0, 0.0)
+        self.gaze_target = (0.0, 0.0)
+
     def reset(self):
         super().reset()
-        self.next_blink_time = self._get_next_blink_time()
-        self.next_gaze_time = self._get_next_gaze_time()
-    
+        self._reset_timers()
+
     def update(self, dt: float):
-        current_time = pygame.time.get_ticks()
-        if not self.left_eye.is_blinking and current_time >= self.next_blink_time:
-            self.left_eye.is_blinking = True
-            self.right_eye.is_blinking = True
-            self.blink_start_time = current_time
-            self.blink_duration = random.uniform(150, 300)
-        
-        if self.left_eye.is_blinking:
-            elapsed = current_time - self.blink_start_time
-            progress = elapsed / self.blink_duration
-            if progress >= 1.0:
-                self.left_eye.is_blinking = False
-                self.right_eye.is_blinking = False
-                self.left_eye.blink_progress = 0.0
-                self.right_eye.blink_progress = 0.0
-                self.next_blink_time = self._get_next_blink_time()
-            else:
-                self.left_eye.blink_progress = math.sin(progress * math.pi)
-                self.right_eye.blink_progress = self.left_eye.blink_progress
-        
-        if current_time >= self.next_gaze_time:
-            max_offset = 15
-            self.left_eye.target_pupil_x = random.uniform(-max_offset, max_offset)
-            self.left_eye.target_pupil_y = random.uniform(-max_offset, max_offset)
-            self.right_eye.target_pupil_x = self.left_eye.target_pupil_x
-            self.right_eye.target_pupil_y = self.left_eye.target_pupil_y
-            self.next_gaze_time = self._get_next_gaze_time()
-        
-        smooth_factor = 0.08
-        self.left_eye.pupil_offset_x += (self.left_eye.target_pupil_x - self.left_eye.pupil_offset_x) * smooth_factor
-        self.left_eye.pupil_offset_y += (self.left_eye.target_pupil_y - self.left_eye.pupil_offset_y) * smooth_factor
-        self.right_eye.pupil_offset_x = self.left_eye.pupil_offset_x
-        self.right_eye.pupil_offset_y = self.left_eye.pupil_offset_y
-    
+        super().update(dt)
+        if self.blink_t < 0 and self.t >= self.next_blink:
+            self.blink_t = 0.0
+            self.blink_dur = random.uniform(0.14, 0.24)
+        if self.blink_t >= 0:
+            self.blink_t += dt
+            if self.blink_t >= self.blink_dur:
+                self.blink_t = -1.0
+                self.next_blink = self.t + random.uniform(1.8, 4.5)
+        self._update_gaze(dt)
+
+    def _update_gaze(self, dt: float):
+        if self.t >= self.next_gaze:
+            self.gaze_target = (random.uniform(-12, 12), random.uniform(-8, 8))
+            self.next_gaze = self.t + random.uniform(1.2, 3.2)
+        self._smooth_gaze(dt)
+
+    def _smooth_gaze(self, dt: float, k=8.0):
+        f = min(1.0, dt * k)
+        self.gaze = (self.gaze[0] + (self.gaze_target[0] - self.gaze[0]) * f,
+                     self.gaze[1] + (self.gaze_target[1] - self.gaze[1]) * f)
+
+    def _blink_value(self):
+        if self.blink_t < 0:
+            return 0.0
+        p = min(1.0, self.blink_t / self.blink_dur)
+        return math.sin(p * math.pi)
+
     def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
-        eye_center_y = center_y + EYE_Y_OFFSET
-        left_x = center_x - EYE_DISTANCE // 2
-        height_scale_left = 1.0 - (self.left_eye.blink_progress * 0.95)
-        self._draw_eye_glow(screen, left_x, eye_center_y, int(EYE_RADIUS * 1.5))
-        self._draw_radial_gradient_eye(screen, left_x, eye_center_y, EYE_RADIUS, height_scale_left)
-        if height_scale_left > 0.3:
-            pupil_x = left_x + self.left_eye.pupil_offset_x
-            pupil_y = eye_center_y + self.left_eye.pupil_offset_y * height_scale_left
-            self._draw_gradient_pupil(screen, int(pupil_x), int(pupil_y), PUPIL_RADIUS, height_scale_left)
-        
-        right_x = center_x + EYE_DISTANCE // 2
-        height_scale_right = 1.0 - (self.right_eye.blink_progress * 0.95)
-        self._draw_eye_glow(screen, right_x, eye_center_y, int(EYE_RADIUS * 1.5))
-        self._draw_radial_gradient_eye(screen, right_x, eye_center_y, EYE_RADIUS, height_scale_right)
-        if height_scale_right > 0.3:
-            pupil_x = right_x + self.right_eye.pupil_offset_x
-            pupil_y = eye_center_y + self.right_eye.pupil_offset_y * height_scale_right
-            self._draw_gradient_pupil(screen, int(pupil_x), int(pupil_y), PUPIL_RADIUS, height_scale_right)
+        self._face(screen)
+        bob = math.sin(self.t * 1.6) * 2.0
+        blink = self._blink_value()
+        self._blush_pair(screen, 70)
+        for ex in (CX - EYE_DX, CX + EYE_DX):
+            self._eye_open(screen, ex, EYE_Y + bob, look=self.gaze, blink=blink)
+        self._mouth_smile(screen, w=36, depth=9, width=10, y=MOUTH_Y + bob)
+
 
 class SeekExpression(IdleExpression):
-    """找猫/巡视：瞳孔左右缓慢扫视（复用 Idle 的绘制与眨眼）"""
+    """找猫/巡视：左右缓慢扫视"""
 
     def __init__(self):
         super().__init__()
         self.name = "seek"
-        self.scan_t = 0.0
 
-    def update(self, dt: float):
-        super().update(dt)  # 保留随机眨眼
-        self.scan_t += dt
-        offset = math.sin(self.scan_t * 2.2) * 26.0
-        self.left_eye.target_pupil_x = offset
-        self.right_eye.target_pupil_y = 0.0
-        self.right_eye.target_pupil_x = offset
-        self.left_eye.target_pupil_y = 0.0
+    def _update_gaze(self, dt: float):
+        self.gaze_target = (math.sin(self.t * 1.4) * 28.0,
+                            math.sin(self.t * 0.9) * 4.0)
+        self._smooth_gaze(dt, k=5.0)
+
+    def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
+        super().draw(screen, center_x, center_y)
 
 
 class HappyExpression(BaseExpression):
+    """开心：^^ 弯眼 + 弹跳 + 星星"""
+
     def __init__(self):
         super().__init__("happy")
-        self.anim_offset = 0
-        
-    def update(self, dt: float):
-        self.anim_offset += dt * 3
-    
+
     def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
-        eye_center_y = center_y + EYE_Y_OFFSET
-        left_x = center_x - EYE_DISTANCE // 2
-        right_x = center_x + EYE_DISTANCE // 2
-        
-        glow_radius = int(EYE_RADIUS * 1.3)
-        self._draw_eye_glow(screen, left_x, eye_center_y, glow_radius, 0.8)
-        self._draw_eye_glow(screen, right_x, eye_center_y, glow_radius, 0.8)
-        
-        for eye_x in [left_x, right_x]:
-            arc_surface = pygame.Surface((EYE_RADIUS * 3, EYE_RADIUS * 2), pygame.SRCALPHA)
-            arc_color = EYE_MID_COLOR
-            for angle in range(-60, 61, 5):
-                rad = math.radians(angle + 90)
-                r = EYE_RADIUS * 0.9
-                dot_x = int(EYE_RADIUS * 1.5 + r * math.cos(rad))
-                dot_y = int(EYE_RADIUS * 0.8 + r * math.sin(rad) * 0.4)
-                size = int(8 + 4 * math.sin(self.anim_offset))
-                pygame.draw.circle(arc_surface, arc_color, (dot_x, dot_y), size)
-            
-            sparkle_alpha = int(100 + 80 * math.sin(self.anim_offset * 2))
-            sparkle_color = (255, 255, 200, sparkle_alpha)
-            pygame.draw.circle(arc_surface, sparkle_color, 
-                             (EYE_RADIUS * 1.5 + 20, EYE_RADIUS * 0.3), 6)
-            screen.blit(arc_surface, (eye_x - EYE_RADIUS * 1.5, eye_center_y - EYE_RADIUS))
+        self._face(screen)
+        bob = math.sin(self.t * 5.0) * 6.0
+        self._blush_pair(screen, 150)
+        for ex in (CX - EYE_DX, CX + EYE_DX):
+            self._arc(screen, INK, ex, EYE_Y + 14 + bob, 50, 30, 200, 340, 16)
+        self._mouth_smile(screen, w=56, depth=20, width=13, y=MOUTH_Y + bob)
+        for sx, sy, ph in ((CX - 128, 96, 0.0), (CX + 136, 84, 1.3)):
+            alpha = 150 + 90 * math.sin(self.t * 4.0 + ph)
+            self._sparkle(screen, sx, sy, 15, alpha)
+
 
 class SadExpression(BaseExpression):
+    """难过：垂眼 + 泪滴 + 小撇嘴"""
+
     def __init__(self):
         super().__init__("sad")
-        self.tear_y = 0
-        self.tear_alpha = 255
-        
-    def update(self, dt: float):
-        self.tear_y += dt * 30
-        if self.tear_y > 50:
-            self.tear_y = 0
-            self.tear_alpha = 255
-        self.tear_alpha = max(0, 255 - int(self.tear_y * 4))
-    
+
     def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
-        eye_center_y = center_y + EYE_Y_OFFSET
-        left_x = center_x - EYE_DISTANCE // 2
-        right_x = center_x + EYE_DISTANCE // 2
-        
-        for eye_x in [left_x, right_x]:
-            self._draw_eye_glow(screen, eye_x, eye_center_y, int(EYE_RADIUS * 1.3), 0.6)
-            
-            eye_surface = pygame.Surface((EYE_RADIUS * 2 + 4, EYE_RADIUS * 2 + 4), pygame.SRCALPHA)
-            self._draw_radial_gradient_eye(eye_surface, EYE_RADIUS + 2, EYE_RADIUS + 2, EYE_RADIUS)
-            
-            tilted = pygame.transform.scale(eye_surface, (EYE_RADIUS * 2, int(EYE_RADIUS * 1.4)))
-            tilted = pygame.transform.rotate(tilted, -10 if eye_x == left_x else 10)
-            
-            screen.blit(tilted, (eye_x - EYE_RADIUS - 2, eye_center_y - EYE_RADIUS))
-            pupil_y = eye_center_y + 10
-            self._draw_gradient_pupil(screen, eye_x, pupil_y, int(PUPIL_RADIUS * 0.8), 0.7)
-        
-        tear_surface = pygame.Surface((12, 16), pygame.SRCALPHA)
-        tear_color = (150, 200, 255, self.tear_alpha)
-        pygame.draw.ellipse(tear_surface, tear_color, pygame.Rect(0, 0, 12, 16))
-        pygame.draw.ellipse(tear_surface, (200, 230, 255, self.tear_alpha // 2), 
-                          pygame.Rect(2, 2, 6, 8))
-        tear_x = right_x + EYE_RADIUS - 10
-        tear_y_pos = eye_center_y + EYE_RADIUS * 0.7 + self.tear_y
-        screen.blit(tear_surface, (tear_x - 6, int(tear_y_pos)))
+        self._face(screen)
+        droop = 6
+        self._blush_pair(screen, 50)
+        for ex in (CX - EYE_DX, CX + EYE_DX):
+            self._eye_open(screen, ex, EYE_Y + droop, look=(-3, 7))
+        self._mouth_frown(screen, w=30, depth=8, width=10, y=MOUTH_Y + 6)
+
+        p = (self.t % 2.2) / 2.2
+        alpha = 255 if p < 0.7 else int(255 * (1 - (p - 0.7) / 0.3))
+        ty = EYE_Y + 74 + int(60 * p)
+        tear = pygame.Surface((18, 26), pygame.SRCALPHA)
+        pygame.draw.ellipse(tear, (*BLUE, max(0, alpha)), pygame.Rect(0, 6, 18, 19))
+        pygame.draw.polygon(tear, (*BLUE, max(0, alpha)),
+                            [(9, 0), (0, 12), (18, 12)])
+        pygame.draw.circle(tear, (255, 255, 255, max(0, alpha)), (6, 13), 3)
+        screen.blit(tear, (CX + EYE_DX + 4, ty))
+
 
 class SurprisedExpression(BaseExpression):
+    """惊讶：瞪大眼睛 + O 型嘴"""
+
     def __init__(self):
         super().__init__("surprised")
-        self.pulse = 0
-        
-    def update(self, dt: float):
-        self.pulse += dt * 8
-    
+
     def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
-        eye_center_y = center_y + EYE_Y_OFFSET - 10 
-        left_x = center_x - EYE_DISTANCE // 2
-        right_x = center_x + EYE_DISTANCE // 2
-        
-        big_radius = int(EYE_RADIUS * 1.2)
-        pulse_scale = 1.0 + 0.05 * math.sin(self.pulse)
-        
-        for eye_x in [left_x, right_x]:
-            glow_r = int(big_radius * 1.8 * pulse_scale)
-            # 惊讶表情的光晕动态太强，暂不走缓存，但它是单次循环，性能影响小
-            glow_surface = pygame.Surface((glow_r * 2, glow_r * 2), pygame.SRCALPHA)
-            for r in range(glow_r, 0, -3):
-                t = r / glow_r
-                alpha = int(35 * (1 - t))
-                color = (150, 180, 255, alpha)
-                pygame.draw.circle(glow_surface, color, (glow_r, glow_r), r)
-            screen.blit(glow_surface, (eye_x - glow_r, eye_center_y - glow_r))
-            
-            self._draw_radial_gradient_eye(screen, eye_x, eye_center_y, 
-                                           int(big_radius * pulse_scale))
-            
-            small_pupil = int(PUPIL_RADIUS * 0.5)
-            self._draw_gradient_pupil(screen, eye_x, eye_center_y, small_pupil, 1.0, 1.0, True)
-            
-            highlight_surface = pygame.Surface((30, 30), pygame.SRCALPHA)
-            pygame.draw.circle(highlight_surface, (255, 255, 255, 180), (15, 15), 10)
-            screen.blit(highlight_surface, (eye_x + 25, eye_center_y - 35))
+        self._face(screen)
+        pop = 1.0 + 0.02 * math.sin(self.t * 8.0)
+        self._blush_pair(screen, 60)
+        for ex in (CX - EYE_DX, CX + EYE_DX):
+            self._eye_open(screen, ex, EYE_Y - 6,
+                           w=int(114 * pop), h=int(138 * pop), shine=0.8)
+        o = pygame.Rect(0, 0, 34, 44)
+        o.center = (CX, MOUTH_Y + 8)
+        pygame.draw.ellipse(screen, INK, o)
+        for sx in (CX - 152, CX + 136):
+            self._line(screen, INK_SOFT, (sx, 104), (sx, 138), 10)
+            pygame.draw.circle(screen, INK_SOFT, (sx, 158), 6)
+
 
 class AngryExpression(BaseExpression):
+    """生气：竖眉毛 + 眯眼 + 气鼓鼓"""
+
     def __init__(self):
         super().__init__("angry")
-        self.shake = 0
-        
-    def update(self, dt: float):
-        self.shake += dt * 20
-    
+
+    def _puff(self, screen, x, base_y, phase):
+        p = ((self.t + phase) % 1.4) / 1.4
+        alpha = int(170 * (1 - p))
+        r1 = int(8 + 6 * p)
+        half = r1 + 10
+        surf = pygame.Surface((half * 2, half * 2), pygame.SRCALPHA)
+        col = (*INK_SOFT, max(0, alpha))
+        pygame.draw.circle(surf, col, (half, half), r1)
+        pygame.draw.circle(surf, col, (half - r1 // 2 - 2, half + 3), max(3, int(r1 * 0.6)))
+        pygame.draw.circle(surf, col, (half + r1 // 2 + 2, half + 3), max(3, int(r1 * 0.6)))
+        screen.blit(surf, (int(x - half), int(base_y - p * 40 - half)))
+
     def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
-        eye_center_y = center_y + EYE_Y_OFFSET
-        left_x = center_x - EYE_DISTANCE // 2
-        right_x = center_x + EYE_DISTANCE // 2
-        shake_offset = math.sin(self.shake) * 1.5
-        
-        eyebrow_surface = pygame.Surface((SCREEN_SIZE, SCREEN_SIZE), pygame.SRCALPHA)
-        for i, (eye_x, is_left) in enumerate([(left_x, True), (right_x, False)]):
-            if is_left:
-                brow_points = [
-                    (eye_x - 40, eye_center_y - EYE_RADIUS - 15),
-                    (eye_x + 30, eye_center_y - EYE_RADIUS + 5),
-                    (eye_x + 35, eye_center_y - EYE_RADIUS + 15),
-                    (eye_x - 35, eye_center_y - EYE_RADIUS - 5),
-                ]
-            else:
-                brow_points = [
-                    (eye_x + 40, eye_center_y - EYE_RADIUS - 15),
-                    (eye_x - 30, eye_center_y - EYE_RADIUS + 5),
-                    (eye_x - 35, eye_center_y - EYE_RADIUS + 15),
-                    (eye_x + 35, eye_center_y - EYE_RADIUS - 5),
-                ]
-            pygame.draw.polygon(eyebrow_surface, (80, 60, 80), brow_points)
-        screen.blit(eyebrow_surface, (0, 0))
-        
-        for eye_x in [left_x, right_x]:
-            squint_scale = 0.35 
-            self._draw_eye_glow(screen, eye_x, eye_center_y, int(EYE_RADIUS * 1.2), 0.5)
-            
-            eye_surface = pygame.Surface((EYE_RADIUS * 2 + 4, EYE_RADIUS * 2 + 4), pygame.SRCALPHA)
-            self._draw_radial_gradient_eye(eye_surface, EYE_RADIUS + 2, EYE_RADIUS + 2, EYE_RADIUS)
-            
-            squinted = pygame.transform.scale(eye_surface, 
-                                            (EYE_RADIUS * 2, int(EYE_RADIUS * 2 * squint_scale)))
-            screen.blit(squinted, (eye_x - EYE_RADIUS - 2, 
-                                  eye_center_y - int(EYE_RADIUS * squint_scale) + int(shake_offset)))
-            
-            self._draw_gradient_pupil(screen, eye_x, 
-                                     eye_center_y + int(shake_offset), 
-                                     PUPIL_RADIUS, squint_scale * 0.8)
+        self._face(screen)
+        shake = math.sin(self.t * 32.0) * 2.0
+        self._line(screen, INK, (int(CX - 150 + shake), EYE_Y - 92),
+                   (int(CX - 52 + shake), EYE_Y - 62), 16)
+        self._line(screen, INK, (int(CX + 150 + shake), EYE_Y - 92),
+                   (int(CX + 52 + shake), EYE_Y - 62), 16)
+        for ex in (CX - EYE_DX, CX + EYE_DX):
+            self._eye_open(screen, ex + shake, EYE_Y + 8, w=104, h=52)
+        self._mouth_frown(screen, w=26, depth=6, width=10, y=MOUTH_Y + 2)
+        self._puff(screen, CX - 176, 102, 0.0)
+        self._puff(screen, CX + 176, 92, 0.7)
+
 
 class ConfusedExpression(BaseExpression):
+    """困惑：歪头 + 单眼眨 + 问号"""
+
     def __init__(self):
         super().__init__("confused")
-        self.question_alpha = 0
-        self.blink_timer = 0
-        self.left_blinking = False
-        
-    def update(self, dt: float):
-        self.question_alpha = int(128 + 80 * math.sin(pygame.time.get_ticks() / 500))
-        self.blink_timer += dt
-        if not self.left_blinking and self.blink_timer > 1.5:
-            self.left_blinking = True
-            self.blink_timer = 0
-        elif self.left_blinking and self.blink_timer > 0.3:
-            self.left_blinking = False
-            self.blink_timer = 0
-    
+
     def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
-        eye_center_y = center_y + EYE_Y_OFFSET
-        left_x = center_x - EYE_DISTANCE // 2
-        right_x = center_x + EYE_DISTANCE // 2
-        
-        left_scale = 0.3 if self.left_blinking else 1.0
-        self._draw_eye_glow(screen, left_x, eye_center_y, int(EYE_RADIUS * 1.3))
-        self._draw_radial_gradient_eye(screen, left_x, eye_center_y, EYE_RADIUS, left_scale)
-        if left_scale > 0.3:
-            self._draw_gradient_pupil(screen, left_x, eye_center_y, PUPIL_RADIUS, left_scale)
-        
-        right_offset_y = -8
-        self._draw_eye_glow(screen, right_x, eye_center_y + right_offset_y, int(EYE_RADIUS * 1.3))
-        self._draw_radial_gradient_eye(screen, right_x, eye_center_y + right_offset_y, EYE_RADIUS)
-        self._draw_gradient_pupil(screen, right_x, eye_center_y + right_offset_y, int(PUPIL_RADIUS * 0.9))
-        
-        font = pygame.font.SysFont(None, 80)
-        question = font.render("?", True, (200, 200, 255))
-        question.set_alpha(self.question_alpha)
-        screen.blit(question, (center_x - 15, eye_center_y - EYE_RADIUS - 60))
+        self._face(screen)
+        self._blush_pair(screen, 60)
+        self._eye_open(screen, CX - EYE_DX, EYE_Y, look=(9, -6))
+        self._arc(screen, INK, CX + EYE_DX, EYE_Y + 14, 48, 28, 200, 340, 15)
+        self._line(screen, INK, (CX - 16, MOUTH_Y + 2), (CX + 16, MOUTH_Y - 4), 9)
+        qy = 84 + math.sin(self.t * 2.4) * 6
+        alpha = 190 + 60 * math.sin(self.t * 3.2)
+        self._glyph(screen, "?", CX + 96, qy, 88, INK_SOFT, max(0, min(255, int(alpha))))
+
 
 class SleepExpression(BaseExpression):
+    """睡觉：闭眼 + 呼吸 + 漂浮 Z"""
+
     def __init__(self):
         super().__init__("sleep")
-        self.zzz_particles = []
-        self.breath = 0
-        
+        self.zs = []
+        self.next_z = 0.6
+
     def update(self, dt: float):
-        self.breath += dt * 2
-        if random.random() < 0.03:
-            self.zzz_particles.append({
-                'x': SCREEN_SIZE // 2 + random.randint(-30, 30),
-                'y': SCREEN_SIZE // 2,
-                'size': 20,
-                'alpha': 255,
-                'offset': random.random() * math.pi * 2
-            })
-        for p in self.zzz_particles[:]:
-            p['y'] -= dt * 20
-            p['x'] += math.sin(p['y'] / 20 + p['offset']) * 0.5
-            p['size'] = min(40, p['size'] + dt * 5)
-            p['alpha'] -= dt * 80
-            if p['alpha'] <= 0:
-                self.zzz_particles.remove(p)
-    
+        super().update(dt)
+        if self.t >= self.next_z:
+            self.zs.append({"x": CX + 118 + random.uniform(-8, 8),
+                            "y": 152, "age": 0.0,
+                            "size": random.uniform(0.85, 1.15)})
+            self.next_z = self.t + random.uniform(0.8, 1.3)
+        for z in self.zs:
+            z["age"] += dt
+        self.zs = [z for z in self.zs if z["age"] < 2.4]
+
     def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
-        eye_center_y = center_y + EYE_Y_OFFSET
-        left_x = center_x - EYE_DISTANCE // 2
-        right_x = center_x + EYE_DISTANCE // 2
-        breath_offset = math.sin(self.breath) * 3
-        
-        for eye_x in [left_x, right_x]:
-            y = eye_center_y + int(breath_offset)
-            arc_surface = pygame.Surface((EYE_RADIUS * 3, EYE_RADIUS * 2), pygame.SRCALPHA)
-            arc_color = (180, 200, 230)
-            for angle in range(-70, 71, 4):
-                rad = math.radians(angle + 90)
-                r = EYE_RADIUS * 0.85
-                dot_x = int(EYE_RADIUS * 1.5 + r * math.cos(rad))
-                dot_y = int(EYE_RADIUS * 0.5 - r * math.sin(rad) * 0.25)
-                pygame.draw.circle(arc_surface, arc_color, (dot_x, dot_y), 5)
-            screen.blit(arc_surface, (eye_x - EYE_RADIUS * 1.5, y - EYE_RADIUS))
-        
-        font = pygame.font.SysFont(None, 40)
-        for p in self.zzz_particles:
-            z_text = font.render("Z", True, (200, 220, 255))
-            z_text.set_alpha(int(p['alpha']))
-            scaled = pygame.transform.scale(z_text, (p['size'], p['size']))
-            screen.blit(scaled, (int(p['x'] - p['size']//2), int(p['y'])))
+        self._face(screen)
+        breath = math.sin(self.t * 1.2) * 3.0
+        self._blush_pair(screen, 85)
+        for ex in (CX - EYE_DX, CX + EYE_DX):
+            self._arc(screen, INK, ex, EYE_Y + 14 + breath, 48, 26, 200, 340, 14)
+        self._mouth_flat(screen, y=MOUTH_Y + 6 + breath, w=22)
+        for z in self.zs:
+            p = z["age"] / 2.4
+            x = z["x"] + p * 46
+            y = z["y"] - p * 96
+            alpha = int(255 * (1 - p * p))
+            size = int(58 * z["size"] * (0.75 + 0.45 * p))
+            if size >= 12:
+                self._glyph(screen, "Z", x, y, size, INK_SOFT, alpha)
+
 
 class LoadingExpression(BaseExpression):
+    """加载：豆豆眼 + 三颗弹跳小球"""
+
     def __init__(self):
         super().__init__("loading")
-        self.angle = 0
-        
-    def update(self, dt: float):
-        self.angle += dt * 180 
-    
-    def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
-        eye_center_y = center_y + EYE_Y_OFFSET
-        left_x = center_x - EYE_DISTANCE // 2
-        right_x = center_x + EYE_DISTANCE // 2
-        
-        for i, eye_x in enumerate([left_x, right_x]):
-            offset_angle = i * 180 
-            for j in range(8):
-                angle_rad = math.radians(self.angle + offset_angle + j * 45)
-                r = EYE_RADIUS * 0.7
-                dot_x = eye_x + r * math.cos(angle_rad)
-                dot_y = eye_center_y + r * math.sin(angle_rad)
-                alpha = int(100 + 155 * (j / 7))
-                color = (100 + j * 10, 150 + j * 10, 255, alpha)
-                size = int(6 + 4 * (j / 7))
-                pygame.draw.circle(screen, color, (int(dot_x), int(dot_y)), size)
-            pygame.draw.circle(screen, (150, 200, 255), (eye_x, eye_center_y), 8)
 
-class ListeningExpression(BaseExpression):
-    def __init__(self):
-        super().__init__("listening")
-        self.waves = []
-        self.last_wave_time = 0
-        
-    def update(self, dt: float):
-        current_time = pygame.time.get_ticks() / 1000.0
-        if current_time - self.last_wave_time > 0.5:
-            self.waves.append({'radius': 10, 'alpha': 255})
-            self.last_wave_time = current_time
-        for wave in self.waves[:]:
-            wave['radius'] += dt * 60
-            wave['alpha'] -= dt * 200
-            if wave['alpha'] <= 0:
-                self.waves.remove(wave)
-    
     def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
-        eye_center_y = center_y + EYE_Y_OFFSET
-        left_x = center_x - EYE_DISTANCE // 2
-        right_x = center_x + EYE_DISTANCE // 2
-        
-        for eye_x in [left_x, right_x]:
-            self._draw_eye_glow(screen, eye_x, eye_center_y, int(EYE_RADIUS * 2), 1.2)
-            self._draw_radial_gradient_eye(screen, eye_x, eye_center_y, EYE_RADIUS)
-            self._draw_gradient_pupil(screen, eye_x, eye_center_y, PUPIL_RADIUS, 1.0, 1.0, True)
-        
-        for wave in self.waves:
-            for eye_x in [left_x, right_x]:
-                wave_surface = pygame.Surface((wave['radius'] * 2, wave['radius'] * 2), pygame.SRCALPHA)
-                alpha = max(0, min(255, int(wave['alpha'])))
-                color = (100, 180, 255, alpha // 3)
-                pygame.draw.circle(wave_surface, color, (wave['radius'], wave['radius']), wave['radius'], 3)
-                screen.blit(wave_surface, (eye_x - wave['radius'], eye_center_y - wave['radius']))
-        
-        if self.waves:
-            wave = self.waves[-1]
-            mid_x = (left_x + right_x) // 2
-            wave_surf = pygame.Surface((wave['radius'] * 2, wave['radius'] * 2), pygame.SRCALPHA)
-            alpha = max(0, min(255, int(wave['alpha'])))
-            color = (150, 200, 255, alpha // 4)
-            pygame.draw.circle(wave_surf, color, (wave['radius'], wave['radius']), wave['radius'], 2)
-            screen.blit(wave_surf, (mid_x - wave['radius'], eye_center_y - wave['radius'] + 50))
+        self._face(screen)
+        self._blush_pair(screen, 60)
+        for ex in (CX - EYE_DX, CX + EYE_DX):
+            pygame.draw.circle(screen, INK, (ex, EYE_Y), 17)
+            pygame.draw.circle(screen, (255, 255, 255), (ex - 6, EYE_Y - 6), 5)
+        for i in range(3):
+            phase = self.t * 5.0 - i * 0.9
+            dy = -abs(math.sin(phase)) * 16
+            x = CX + (i - 1) * 50
+            pygame.draw.circle(screen, INK_SOFT, (x, int(MOUTH_Y + 14 + dy)), 11)
+
+
+class ListeningExpression(IdleExpression):
+    """聆听：眼睛亮亮的 + 音符漂浮"""
+
+    def __init__(self):
+        super().__init__()
+        self.name = "listening"
+
+    def draw(self, screen: pygame.Surface, center_x: int, center_y: int):
+        self._face(screen)
+        bob = math.sin(self.t * 1.6) * 2.0
+        blink = self._blink_value()
+        self._blush_pair(screen, 120)
+        for ex in (CX - EYE_DX, CX + EYE_DX):
+            self._eye_open(screen, ex, EYE_Y + bob, look=(0, -2),
+                           blink=blink, shine=1.15)
+        self._mouth_smile(screen, w=34, depth=8, width=9, y=MOUTH_Y + bob)
+        ny = 122 + math.sin(self.t * 2.2) * 8
+        nx = CX + 120
+        pygame.draw.ellipse(screen, INK_SOFT,
+                            pygame.Rect(int(nx), int(ny + 30), 20, 15))
+        self._line(screen, INK_SOFT, (int(nx + 18), int(ny + 37)),
+                   (int(nx + 18), int(ny - 2)), 5)
+        pygame.draw.polygon(screen, INK_SOFT, [
+            (int(nx + 18), int(ny - 2)),
+            (int(nx + 34), int(ny + 10)),
+            (int(nx + 18), int(ny + 8)),
+        ])
+
 
 class ExpressionManager:
     def __init__(self):
@@ -646,26 +459,16 @@ class ExpressionManager:
         self.transition = TransitionState()
         self.screen = None
         self.mask_surface = None
-
-        # 👇 新增：缓存扫描线，不用每帧重新创建
-        self._scan_surface = pygame.Surface((SCREEN_SIZE, 2), pygame.SRCALPHA)
-        self._scan_surface.fill((100, 180, 255, 10))
-
         self._create_mask()
 
     def _create_mask(self):
-        # 👇 终极性能优化：抛弃 SRCALPHA，改用 ColorKey (绿幕抠像原理)
-        # 不再逐像素计算透明度，极大降低 CPU 负载
+        # 圆外涂黑 + circle 抠洞（colorkey 方式，零逐像素开销）
         self.mask_surface = pygame.Surface((SCREEN_SIZE, SCREEN_SIZE))
-        TRANSPARENT_COLOR = (255, 0, 255)  # 定义一个绝对不会用到的“死亡芭比粉”
-
-        # 1. 先用背景色涂满整个遮罩
+        TRANSPARENT_COLOR = (255, 0, 255)
         self.mask_surface.fill(BG_COLOR)
-        # 2. 在中间挖一个“死亡芭比粉”的圆
         pygame.draw.circle(self.mask_surface, TRANSPARENT_COLOR,
                            (SCREEN_SIZE // 2, SCREEN_SIZE // 2),
-                           SCREEN_SIZE // 2 - 2)
-        # 3. 告诉 Pygame，把“死亡芭比粉”当成全透明
+                           FACE_R)
         self.mask_surface.set_colorkey(TRANSPARENT_COLOR)
 
     def set_expression(self, expr_type: ExpressionType, transition_duration: float = 0.3):
@@ -679,7 +482,7 @@ class ExpressionManager:
                     break
             self.transition.to_expression = expr_type
             self.transition.progress = 0.0
-            self.transition.duration = transition_duration
+            self.transition.duration = max(1e-4, transition_duration)
             self.transition.is_transitioning = True
             self.expressions[expr_type].reset()
         return True
@@ -717,32 +520,11 @@ class ExpressionManager:
             trans_surface.set_alpha(fade_alpha)
             screen.blit(trans_surface, (0, 0))
 
-        self._draw_tech_details(screen)
-        # 此时 blit 这个 mask，性能消耗几乎为 0！
         screen.blit(self.mask_surface, (0, 0))
-
-    def _draw_tech_details(self, screen: pygame.Surface):
-        # 👇 使用上面 __init__ 里缓存好的扫描线
-        line_y = (pygame.time.get_ticks() // 20) % SCREEN_SIZE
-        screen.blit(self._scan_surface, (0, line_y))
-
-        indicator_y = SCREEN_SIZE - 40
-        pulse = (math.sin(pygame.time.get_ticks() / 400) + 1) / 2
-        indicator_alpha = int(80 + 100 * pulse)
-        center = SCREEN_SIZE // 2
-        for i, offset in enumerate([-30, 0, 30]):
-            x = center + offset
-            if i == 1:
-                color = (100, 220, 255, indicator_alpha)
-            else:
-                side_alpha = int(40 + 30 * pulse)
-                color = (80, 150, 200, side_alpha)
-            indicator_surface = pygame.Surface((8, 8), pygame.SRCALPHA)
-            pygame.draw.circle(indicator_surface, color, (4, 4), 4)
-            screen.blit(indicator_surface, (x - 4, indicator_y - 4))
 
     def get_current_expression_name(self) -> str:
         return self.current_expression.name
+
 
 __all__ = [
     'ExpressionType', 'ExpressionManager', 'BaseExpression', 'IdleExpression',
