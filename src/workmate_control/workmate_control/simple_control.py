@@ -10,9 +10,14 @@ class SimpleControlNode(Node):
     """行为/表情控制节点（决策层，gaze 只负责执行）
 
     - /wake_word_detected → 跟踪 True（wake_timeout_s 超时）
+    - 人脸自动唤醒：人脸出现即跟踪；人在画面里持续刷新，人脸离开
+      wake_timeout_s 后回睡；人脸消失超过 person_gap_s 再出现才算"新出现"
+      （防止刚说去睡觉就被人脸立刻叫醒）
+    - 找猫模式默认开启（cat_mode_default），本节点对 /robot/cat_mode 做
+      回声+5s 心跳，gaze 重启后也能恢复模式
+    - 找猫循环：无猫无人时找 sleep_gap_s → 睡 sleep_duration_s → 再找…
+      看到猫即醒并重置计时
     - 表情由本节点管理：跟踪→listening、睡眠→sleep、找猫→seek（5s 心跳）
-    - 睡眠决策：找猫开启时 sleep_gap_s 无猫 → 睡 sleep_duration_s；
-      找猫关闭且未跟踪 → 直接待机睡姿
     - 下发 /robot/sleep (Bool) 给 gaze：True=回睡姿保持
     """
 
@@ -21,13 +26,19 @@ class SimpleControlNode(Node):
         self.declare_parameter("wake_timeout_s", 60.0)
         self.declare_parameter("sleep_gap_s", 300.0)
         self.declare_parameter("sleep_duration_s", 1500.0)
+        self.declare_parameter("auto_wake_person", True)  # 人脸出现自动唤醒
+        self.declare_parameter("person_gap_s", 30.0)      # 人脸消失多久后再出现才允许自动唤醒
+        self.declare_parameter("cat_mode_default", True)  # 启动即开找猫模式
         self.wake_timeout_s = float(self.get_parameter("wake_timeout_s").value)
         self.sleep_gap_s = float(self.get_parameter("sleep_gap_s").value)
         self.sleep_duration_s = float(self.get_parameter("sleep_duration_s").value)
+        self.auto_wake_person = bool(self.get_parameter("auto_wake_person").value)
+        self.person_gap_s = float(self.get_parameter("person_gap_s").value)
 
         self.pub_track = self.create_publisher(Bool, "/robot/is_tracking_person", 10)
         self.pub_expr = self.create_publisher(String, "/robot/expression", 10)
         self.pub_sleep = self.create_publisher(Bool, "/robot/sleep", 10)
+        self.pub_cat_mode = self.create_publisher(Bool, "/robot/cat_mode", 10)
 
         self.sub_wake = self.create_subscription(
             Bool, "/wake_word_detected", self.wake_word_callback, 10)
@@ -38,17 +49,22 @@ class SimpleControlNode(Node):
             Bool, "/robot/cat_mode", self.cat_mode_callback, 10)
         self.sub_cat = self.create_subscription(
             PointStamped, "/cat_detection_2d", self.cat_detection_callback, 10)
+        self.sub_person = self.create_subscription(
+            PointStamped, "/person_detection_2d", self.person_detection_callback, 10)
 
         self.tracking = False
         self.track_until = 0.0
-        self.cat_mode = False
+        self.cat_mode = bool(self.get_parameter("cat_mode_default").value)
         self.last_cat = time.monotonic()
         self.sleep_until = 0.0
+        self.person_seen_t = -1e9
 
         self._sleep_cmd = None
         self._expr = None
+        self._cat_cmd = None
         self._last_sleep_pub = 0.0
         self._last_expr_pub = 0.0
+        self._last_cat_pub = 0.0
         self.timer = self.create_timer(0.5, self._tick)
         self.get_logger().info("SimpleControl 已启动（表情/睡眠决策层）")
 
@@ -67,14 +83,36 @@ class SimpleControlNode(Node):
         if self.tracking:
             self.track_until = time.monotonic() + self.wake_timeout_s
 
+    def person_detection_callback(self, msg):
+        if not self.auto_wake_person:
+            return
+        now = time.monotonic()
+        gap = now - self.person_seen_t
+        self.person_seen_t = now
+        if self.tracking:
+            # 人在画面里：持续续期，人走了才会超时回睡
+            self.track_until = now + self.wake_timeout_s
+            return
+        # 人脸消失不足 person_gap_s 就再次出现：视为"人还在"（如刚说了去睡觉），
+        # 不自动唤醒；等真正离开后再回来才叫醒
+        if gap < self.person_gap_s:
+            return
+        self.get_logger().info(">>> 检测到人脸，自动唤醒")
+        self.tracking = True
+        self.track_until = now + self.wake_timeout_s
+        m = Bool()
+        m.data = True
+        self.pub_track.publish(m)
+
     def cat_mode_callback(self, msg):
         enabled = bool(msg.data)
         if enabled and not self.cat_mode:
             # 开启找猫：重置计时，给一个 sleep_gap 的宽限
             self.last_cat = time.monotonic()
             self.sleep_until = 0.0
+        if enabled != self.cat_mode:
+            self.get_logger().info(f"找猫模式 {'开启' if enabled else '关闭'}")
         self.cat_mode = enabled
-        self.get_logger().info(f"找猫模式 {'开启' if enabled else '关闭'}")
 
     def cat_detection_callback(self, msg):
         self.last_cat = time.monotonic()
@@ -85,11 +123,15 @@ class SimpleControlNode(Node):
         self.wake_timeout_s = float(self.get_parameter("wake_timeout_s").value)
         self.sleep_gap_s = float(self.get_parameter("sleep_gap_s").value)
         self.sleep_duration_s = float(self.get_parameter("sleep_duration_s").value)
+        self.auto_wake_person = bool(self.get_parameter("auto_wake_person").value)
+        self.person_gap_s = float(self.get_parameter("person_gap_s").value)
         now = time.monotonic()
 
         if self.tracking and now >= self.track_until:
             self.get_logger().info(">>> 跟踪超时")
             self.tracking = False
+            if self.cat_mode:
+                self.last_cat = now  # 人走后给一轮找猫宽限
             m = Bool()
             m.data = False
             self.pub_track.publish(m)
@@ -99,16 +141,31 @@ class SimpleControlNode(Node):
             self.sleep_until = 0.0
             sleep = False
         elif self.cat_mode:
-            if now - self.last_cat > self.sleep_gap_s and now >= self.sleep_until:
+            if now < self.sleep_until:
+                sleep = True
+            elif self.sleep_until > 0.0:
+                # 睡满一轮：醒来开始新一轮找猫
+                self.get_logger().info(">>> 睡醒，继续找猫")
+                self.sleep_until = 0.0
+                self.last_cat = now
+                sleep = False
+            elif now - self.last_cat > self.sleep_gap_s:
                 self.sleep_until = now + self.sleep_duration_s
-                self.last_cat = now  # 醒来后再给一个宽限
                 self.get_logger().info(
                     f">>> 已 {self.sleep_gap_s:.0f}s 没有猫，休眠 {self.sleep_duration_s:.0f}s")
-            sleep = now < self.sleep_until
+                sleep = True
+            else:
+                sleep = False
         else:
             sleep = True
 
         # --- 发布：变化即发 + 5s 心跳（覆盖 DDS 发现期与外部节点重启）---
+        if self.cat_mode != self._cat_cmd or now - self._last_cat_pub > 5.0:
+            m = Bool()
+            m.data = self.cat_mode
+            self.pub_cat_mode.publish(m)
+            self._cat_cmd = self.cat_mode
+            self._last_cat_pub = now
         if sleep != self._sleep_cmd or now - self._last_sleep_pub > 5.0:
             m = Bool()
             m.data = sleep

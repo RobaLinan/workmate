@@ -240,8 +240,10 @@ class GazePolicyNode(Node):
             self.get_logger().info(f"move_time -> {mt:.0f}ms (pub {1.0 / (self.dt * self.pub_div):.1f}Hz)")
 
     def _on_cat_mode(self, msg: Bool):
-        self.cat_mode = bool(msg.data)
-        self.get_logger().info(f"找猫模式 {'开启' if self.cat_mode else '关闭'}")
+        new = bool(msg.data)
+        if new != self.cat_mode:
+            self.get_logger().info(f"找猫模式 {'开启' if new else '关闭'}")
+        self.cat_mode = new
 
     def _synth_target(self, u, v, box_w, real_width, filt_attr):
         """单帧检测 → 基座系目标点（人脸/猫共用：框宽估深度 + 基座锚定分区）"""
@@ -332,33 +334,39 @@ class GazePolicyNode(Node):
         return np.array([-r * math.cos(yaw), -r * math.sin(yaw), z], dtype=np.float32)
 
     def _state_name(self):
+        # 优先级：睡姿 > 盯猫（找猫开启且 2s 内见过）> 追人 > 待机 > 扫找
         if self.sleep_mode:
             return "PARK"
+        if self.cat_mode and time.monotonic() - self.cat_time < self.cat_hold:
+            return "CAT"
         if self.person_active:
             return "PERSON"
         if not self.cat_mode:
             return "PARK"
-        if time.monotonic() - self.cat_time < self.cat_hold:
-            return "CAT"
         return "SEEK"
 
     def _get_target(self) -> np.ndarray:
         now = time.monotonic()
         if now - self.ext_target_time < 5.0:
             return self.target
-        if self.person_active:
-            # 人脸目标由 _on_detect 维护；丢框 0.5s 内驻留
-            return self.target
         if self.detect:
-            if self.sleep_mode or not self.cat_mode:
+            if self.sleep_mode:
                 return self._sleep_target if self._sleep_target is not None else self.target
-            if now - self.cat_time < self.cat_hold:
-                return self.cat_target  # 盯猫
+            # 猫优先：找猫开启且 2s 内见过猫，即使正在追人也先盯猫
+            if self.cat_mode and now - self.cat_time < self.cat_hold:
+                return self.cat_target
+            if self.person_active:
+                # 人脸目标由 _on_detect 维护；丢框 0.5s 内驻留
+                return self.target
+            if not self.cat_mode:
+                return self._sleep_target if self._sleep_target is not None else self.target
             # 随机转头找猫
             if self._wander_target is None or now >= self._wander_next:
                 self._wander_target = self._random_wander_target()
                 self._wander_next = now + self.wander_period
             return self._wander_target
+        if self.person_active:
+            return self.target
         if self.demo:
             t = time.monotonic() - self.t0
             x = -0.36 + 0.14 * math.sin(0.35 * t)
