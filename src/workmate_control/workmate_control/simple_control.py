@@ -1,3 +1,4 @@
+import collections
 import time
 
 import rclpy
@@ -29,11 +30,15 @@ class SimpleControlNode(Node):
         self.declare_parameter("auto_wake_person", True)  # 人脸出现自动唤醒
         self.declare_parameter("person_gap_s", 30.0)      # 人脸消失多久后再出现才允许自动唤醒
         self.declare_parameter("cat_mode_default", True)  # 启动即开找猫模式
+        self.declare_parameter("cat_confirm_hits", 3)     # 窗口内至少命中几次才算真看到猫（滤单帧误检）
+        self.declare_parameter("cat_confirm_window_s", 1.5)
         self.wake_timeout_s = float(self.get_parameter("wake_timeout_s").value)
         self.sleep_gap_s = float(self.get_parameter("sleep_gap_s").value)
         self.sleep_duration_s = float(self.get_parameter("sleep_duration_s").value)
         self.auto_wake_person = bool(self.get_parameter("auto_wake_person").value)
         self.person_gap_s = float(self.get_parameter("person_gap_s").value)
+        self.cat_confirm_hits = int(self.get_parameter("cat_confirm_hits").value)
+        self.cat_confirm_window_s = float(self.get_parameter("cat_confirm_window_s").value)
 
         self.pub_track = self.create_publisher(Bool, "/robot/is_tracking_person", 10)
         self.pub_expr = self.create_publisher(String, "/robot/expression", 10)
@@ -58,6 +63,7 @@ class SimpleControlNode(Node):
         self.last_cat = time.monotonic()
         self.sleep_until = 0.0
         self.person_seen_t = -1e9
+        self.cat_hits = collections.deque()
 
         self._sleep_cmd = None
         self._expr = None
@@ -115,7 +121,13 @@ class SimpleControlNode(Node):
         self.cat_mode = enabled
 
     def cat_detection_callback(self, msg):
-        self.last_cat = time.monotonic()
+        now = time.monotonic()
+        self.cat_hits.append(now)
+        while self.cat_hits and now - self.cat_hits[0] > self.cat_confirm_window_s:
+            self.cat_hits.popleft()
+        if len(self.cat_hits) < self.cat_confirm_hits:
+            return  # 单帧闪现（YOLO 误检白墙/天花板）不算看到猫
+        self.last_cat = now
         self.sleep_until = 0.0  # 看到猫即醒
 
     def _tick(self):
@@ -125,6 +137,8 @@ class SimpleControlNode(Node):
         self.sleep_duration_s = float(self.get_parameter("sleep_duration_s").value)
         self.auto_wake_person = bool(self.get_parameter("auto_wake_person").value)
         self.person_gap_s = float(self.get_parameter("person_gap_s").value)
+        self.cat_confirm_hits = int(self.get_parameter("cat_confirm_hits").value)
+        self.cat_confirm_window_s = float(self.get_parameter("cat_confirm_window_s").value)
         now = time.monotonic()
 
         if self.tracking and now >= self.track_until:

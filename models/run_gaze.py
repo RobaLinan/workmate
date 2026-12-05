@@ -2,6 +2,7 @@
 """WorkMate Gaze v3 增量控制真机部署节点（适配空闲回读 + j4 零点标定）。"""
 
 import argparse
+import collections
 import json
 import math
 import pathlib
@@ -144,6 +145,10 @@ class GazePolicyNode(Node):
         self.cat_mode = bool(cat_mode)
         self.cat_width = float(cat_width)
         self.cat_hold = float(cat_hold)
+        # 猫检测确认：窗口内至少命中几次才算真看到（滤 YOLO 单帧误检）
+        self.cat_confirm_hits = 3
+        self.cat_confirm_window = 1.5
+        self.cat_hits = collections.deque()
         self.wander_period = float(wander_period)
         self.wander_yaw = float(wander_yaw)
         self.cat_time = time.monotonic()
@@ -313,7 +318,13 @@ class GazePolicyNode(Node):
             self.target = ((1.0 - a) * self.target + a * new_target).astype(np.float32)
 
     def _on_cat(self, msg: PointStamped):
-        self.cat_time = time.monotonic()
+        now = time.monotonic()
+        self.cat_hits.append(now)
+        while self.cat_hits and now - self.cat_hits[0] > self.cat_confirm_window:
+            self.cat_hits.popleft()
+        if len(self.cat_hits) < self.cat_confirm_hits:
+            return  # 单帧误检（白墙/天花板）不触发盯猫
+        self.cat_time = now
         if not self.detect or self.q_est is None:
             return
         u, v, box_w = float(msg.point.x), float(msg.point.y), float(msg.point.z)
