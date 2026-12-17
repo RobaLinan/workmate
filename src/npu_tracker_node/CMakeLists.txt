@@ -37,14 +37,17 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/utils/ utils.out)
 # ==========================================
 file(GLOB SRCS ${CMAKE_CURRENT_SOURCE_DIR}/*.cc)
 
-add_executable(${PROJECT_NAME}
+# 注意：目标名不能叫 ${PROJECT_NAME}，与 rosidl_generate_interfaces 生成的接口目标重名；
+# 用 OUTPUT_NAME 保持可执行文件名仍为 npu_tracker_node（ros2 run/launch 不变）
+add_executable(npu_tracker_node_exe
     npu_tracker_node.cpp
     postprocess.cc
     rknpu2/yolov5.cc
 )
+set_target_properties(npu_tracker_node_exe PROPERTIES OUTPUT_NAME npu_tracker_node)
 
 # 包含头文件目录
-target_include_directories(${PROJECT_NAME} PRIVATE
+target_include_directories(npu_tracker_node_exe PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${LIBRKNNRT_INCLUDES}
 )
@@ -52,7 +55,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 # ==========================================
 # 5. 链接所有库 (RKNN、OpenCV、ROS 2)
 # ==========================================
-target_link_libraries(${PROJECT_NAME}
+target_link_libraries(npu_tracker_node_exe
     imageutils
     fileutils
     imagedrawing
@@ -63,7 +66,7 @@ target_link_libraries(${PROJECT_NAME}
 )
 
 # 👑 绑定 ROS 2 依赖
-ament_target_dependencies(${PROJECT_NAME}
+ament_target_dependencies(npu_tracker_node_exe
     rclcpp
     sensor_msgs
 	std_msgs
@@ -115,7 +118,7 @@ target_link_libraries(face_retina_node "${cpp_typesupport_target}")
 # 6. 👑 ROS 2 专属安装规则 (Install Rules)
 # ==========================================
 # 必须把可执行文件安装到 ROS 2 的环境目录 (lib/包名) 下，ros2 run 才能找到！
-install(TARGETS ${PROJECT_NAME} face_retina_node
+install(TARGETS npu_tracker_node_exe face_retina_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
