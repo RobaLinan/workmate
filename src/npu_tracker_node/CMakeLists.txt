@@ -103,6 +103,11 @@ target_link_libraries(face_retina_node
     Threads::Threads
 )
 
+# imageutils 静态链接了 3rdparty libturbojpeg.a，其 jpeg_* 符号不能导出到动态符号表，
+# 否则会遮蔽系统 libjpeg.so.8，导致 OpenCV 的 cv::imwrite() 在 jpeg_CreateCompress 崩溃
+# （--exclude-libs,ALL：静态库符号全部隐藏，仅可执行内部使用）
+target_link_options(face_retina_node PRIVATE -Wl,--exclude-libs,ALL)
+
 ament_target_dependencies(face_retina_node
     rclcpp
     sensor_msgs
