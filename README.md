@@ -128,9 +128,11 @@ ros2 run npu_tracker_node face_retina_node -p show_image:=true                 #
 - 已登记的人：`known:<姓名>` → `face_greeter` 播报「你好，<姓名>」
 - 不认识的人：`unknown` → 播报「你好，你是谁啊？」
 
-`voice_router` 的回复与问好共用 `workmate_control/tts_cache.py`：HA TTS 合成一次后把 16k 单声道 wav
-缓存在 `~/.workmate_tts_cache/<sha1>.wav`（旁边 `.txt` 为文本，方便排查），后续同文本直接播本地缓存，
-不再访问网络与 ffmpeg。`face_greeter` 随 bringup 启动；关键参数：
+`voice_router` 的回复与问好共用 `workmate_control/tts_cache.py`：HA TTS 合成一次后把**原始音频**
+（HA Cloud TTS 返回 mp3）直接缓存在 `~/.workmate_tts_cache/<sha1>.<ext>`（旁边 `.txt` 为文本，方便排查），
+后续同文本直接播本地缓存，不再访问网络；播放用 `ffplay -nodisp -autoexit` 直接解码播原始音频，
+不再做 ffmpeg 转 wav 的转码步骤（旧缓存里的 `.wav` 也能直接播；`player` 可改 paplay/aplay，仅适合 wav）。
+`face_greeter` 随 bringup 启动；关键参数：
 
 | 参数 | 默认 | 说明 |
 |---|---|---|

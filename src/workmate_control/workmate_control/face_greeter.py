@@ -35,7 +35,7 @@ class FaceGreeter(Node):
         self.declare_parameter("tts_platform", "cloud")
         self.declare_parameter("tts_language", "zh-CN")
         self.declare_parameter("tts_voice", "YunxiaNeural||cheerful")
-        self.declare_parameter("player", "paplay")  # paplay(走 pulse) 或 aplay
+        self.declare_parameter("player", "ffplay")  # ffplay(直放原始音频/默认)；paplay/aplay 仅适合 wav
         self.declare_parameter("aplay_device", "default")
         self.declare_parameter("tts_cache_dir", os.path.expanduser("~/.workmate_tts_cache"))
 

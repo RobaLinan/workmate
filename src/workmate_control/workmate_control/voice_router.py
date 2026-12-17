@@ -98,7 +98,7 @@ class VoiceRouter(Node):
         self.declare_parameter("tts_language", "zh-CN")
         # HA Cloud TTS 真实取值格式：<Voice>Neural||<style>（"Yunxia (cheerful)" 只是 UI 显示名）
         self.declare_parameter("tts_voice", "YunxiaNeural||cheerful")
-        self.declare_parameter("player", "paplay")  # paplay(走 pulse) 或 aplay
+        self.declare_parameter("player", "ffplay")  # ffplay(直放原始音频/默认)；paplay/aplay 仅适合 wav
         self.declare_parameter("aplay_device", "default")
         self.declare_parameter("tts_cache_dir", os.path.expanduser("~/.workmate_tts_cache"))
 
@@ -254,7 +254,7 @@ class VoiceRouter(Node):
             stop.set()
 
     def _say_worker_body(self, text: str):
-        # 统一走本地缓存：TTS 合成一次后同文本直接从本地 wav 播放
+        # 统一走本地缓存：TTS 合成一次后缓存原始音频，同文本直接用 ffplay 播放
         ok, _cached = speak_cached(
             text,
             ha_url=self.ha_url,
