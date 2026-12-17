@@ -3,6 +3,8 @@
 #include <opencv2/opencv.hpp>
 #include "face_gallery.h"
 
+static const size_t kMaxEmbeddingsPerPerson = 30;
+
 static float cosine_sim(const std::vector<float> &a, const std::vector<float> &b) {
     if (a.size() != b.size() || a.empty()) return -1.0f;
     double dot = 0.0, na = 0.0, nb = 0.0;
@@ -28,6 +30,7 @@ bool FaceGallery::load(const std::string &path) {
         if (node.empty()) continue;
         FaceGalleryPerson p;
         node["name"] >> p.name;
+        if (!node["thumb"].empty()) node["thumb"] >> p.thumb;
         cv::Mat m;
         node["embeddings"] >> m;
         if (!m.empty() && m.type() == CV_32F && m.rows > 0) {
@@ -55,12 +58,13 @@ bool FaceGallery::save(const std::string &path) const {
     if (!fs.isOpened()) {
         return false;
     }
-    fs << "format_version" << 1;
+    fs << "format_version" << 2;
     fs << "persons" << (int)persons_.size();
     for (size_t i = 0; i < persons_.size(); ++i) {
         const FaceGalleryPerson &p = persons_[i];
         fs << ("person_" + std::to_string(i)) << "{";
         fs << "name" << p.name;
+        fs << "thumb" << p.thumb;
         int n = (int)p.embeddings.size();
         int dim = n > 0 ? (int)p.embeddings[0].size() : 0;
         cv::Mat m = cv::Mat::zeros(n, dim, CV_32F);
@@ -75,9 +79,16 @@ bool FaceGallery::save(const std::string &path) const {
     return true;
 }
 
+FaceGalleryPerson *FaceGallery::find(const std::string &name) {
+    for (auto &p : persons_) {
+        if (p.name == name) return &p;
+    }
+    return nullptr;
+}
+
 void FaceGallery::enroll(const std::string &name,
                          const std::vector<std::vector<float>> &embs,
-                         size_t max_embeddings) {
+                         size_t max_embeddings, const std::string &thumb) {
     if (name.empty() || embs.empty()) return;
     for (auto &p : persons_) {
         if (p.name == name) {
@@ -86,17 +97,61 @@ void FaceGallery::enroll(const std::string &name,
                 p.embeddings.erase(p.embeddings.begin(),
                                    p.embeddings.begin() + (p.embeddings.size() - max_embeddings));
             }
+            if (p.thumb.empty() && !thumb.empty()) p.thumb = thumb;
             return;
         }
     }
     FaceGalleryPerson p;
     p.name = name;
+    p.thumb = thumb;
     p.embeddings = embs;
     if (p.embeddings.size() > max_embeddings) {
         p.embeddings.erase(p.embeddings.begin(),
                            p.embeddings.begin() + (p.embeddings.size() - max_embeddings));
     }
     persons_.push_back(std::move(p));
+}
+
+bool FaceGallery::rename(const std::string &old_name, const std::string &new_name,
+                         std::string *orphan_thumb) {
+    if (orphan_thumb) orphan_thumb->clear();
+    if (old_name.empty() || new_name.empty() || old_name == new_name) return false;
+
+    size_t old_idx = persons_.size();
+    for (size_t i = 0; i < persons_.size(); ++i) {
+        if (persons_[i].name == old_name) {
+            old_idx = i;
+            break;
+        }
+    }
+    if (old_idx == persons_.size()) return false;
+
+    size_t new_idx = persons_.size();
+    for (size_t i = 0; i < persons_.size(); ++i) {
+        if (i != old_idx && persons_[i].name == new_name) {
+            new_idx = i;
+            break;
+        }
+    }
+    if (new_idx < persons_.size()) {
+        // 新名字已存在：合并到已有的人
+        FaceGalleryPerson &src = persons_[old_idx];
+        FaceGalleryPerson &dst = persons_[new_idx];
+        dst.embeddings.insert(dst.embeddings.end(), src.embeddings.begin(), src.embeddings.end());
+        if (dst.embeddings.size() > kMaxEmbeddingsPerPerson) {
+            dst.embeddings.erase(dst.embeddings.begin(),
+                                 dst.embeddings.begin() + (dst.embeddings.size() - kMaxEmbeddingsPerPerson));
+        }
+        if (dst.thumb.empty() && !src.thumb.empty()) {
+            dst.thumb = src.thumb;
+            src.thumb.clear();
+        }
+        if (!src.thumb.empty() && orphan_thumb) *orphan_thumb = src.thumb;
+        persons_.erase(persons_.begin() + (long)old_idx);
+    } else {
+        persons_[old_idx].name = new_name;
+    }
+    return true;
 }
 
 bool FaceGallery::forget(const std::string &name) {
@@ -125,6 +180,13 @@ std::string FaceGallery::match(const std::vector<float> &emb, float threshold,
     if (best_sim) *best_sim = best < 0.0f ? 0.0f : best;
     if (best >= threshold) return best_name;
     return std::string();
+}
+
+std::string FaceGallery::thumb_of(const std::string &name) const {
+    for (const auto &p : persons_) {
+        if (p.name == name) return p.thumb;
+    }
+    return "";
 }
 
 size_t FaceGallery::num_embeddings() const {

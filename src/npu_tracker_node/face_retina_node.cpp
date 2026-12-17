@@ -54,6 +54,7 @@
 #include "face_retina/face_align.h"
 #include "face_retina/face_gallery.h"
 #include "face_retina/face_pending.h"
+#include "face_retina/face_events.h"
 #include "npu_tracker_node/msg/face_recognition.hpp"
 #include "image_utils.h"
 
@@ -123,10 +124,13 @@ public:
                                               : expand_home(gallery_param);
         pending_dir_ = faces_dir_ + "/pending";
         pending_file_ = faces_dir_ + "/pending.yml";
+        people_dir_ = faces_dir_ + "/people";
+        events_file_ = faces_dir_ + "/events.yml";
         state_file_ = faces_dir_ + "/state.json";
         {
             std::error_code ec;
             std::filesystem::create_directories(pending_dir_, ec);
+            std::filesystem::create_directories(people_dir_, ec);
             if (ec) {
                 RCLCPP_WARN(this->get_logger(), "创建数据目录失败: %s (%s)",
                             pending_dir_.c_str(), ec.message().c_str());
@@ -150,6 +154,10 @@ public:
         assign_topic_ = this->get_parameter("assign_topic").as_string();
         this->declare_parameter<std::string>("dismiss_topic", "/face_id/dismiss");
         dismiss_topic_ = this->get_parameter("dismiss_topic").as_string();
+        this->declare_parameter<std::string>("rename_topic", "/face_id/rename");
+        rename_topic_ = this->get_parameter("rename_topic").as_string();
+        this->declare_parameter<std::string>("event_topic", "/face_id/event");
+        event_topic_ = this->get_parameter("event_topic").as_string();
         this->declare_parameter<int>("enroll_samples", 6);
         enroll_samples_ = std::max(1, (int)this->get_parameter("enroll_samples").as_int());
         this->declare_parameter<int>("vote_window", 3);
@@ -177,6 +185,7 @@ public:
 
         pub_detect_ = this->create_publisher<geometry_msgs::msg::PointStamped>(output_topic_, 10);
         pub_face_ = this->create_publisher<npu_tracker_node::msg::FaceRecognition>(face_topic_, 10);
+        pub_event_ = this->create_publisher<std_msgs::msg::String>(event_topic_, 10);
         sub_image_ = this->create_subscription<sensor_msgs::msg::Image>(
             "/image_raw", rclcpp::SensorDataQoS(),
             std::bind(&FaceRetinaNode::image_callback, this, std::placeholders::_1));
@@ -190,12 +199,13 @@ public:
             exit(-1);
         }
 
-        // ---- 人脸库 / 待认领库加载 ----
+        // ---- 人脸库 / 待认领库 / 出现记录加载 ----
         gallery_.load(gallery_file_);
         pending_.load(pending_file_);
-        RCLCPP_INFO(this->get_logger(), "👥 人脸库 %s: %zu 人 / %zu 条特征；待认领 %zu 个",
+        events_.load(events_file_);
+        RCLCPP_INFO(this->get_logger(), "👥 人脸库 %s: %zu 人 / %zu 条特征；待认领 %zu 个；出现记录 %zu 条",
                     gallery_file_.c_str(), gallery_.num_people(), gallery_.num_embeddings(),
-                    pending_.items.size());
+                    pending_.items.size(), events_.items.size());
 
         // ---- ArcFace 模型加载 ----
         memset(&arc_ctx_, 0, sizeof(arcface_context_t));
@@ -227,6 +237,8 @@ public:
             assign_topic_, 10, std::bind(&FaceRetinaNode::on_assign, this, std::placeholders::_1));
         sub_dismiss_ = this->create_subscription<std_msgs::msg::String>(
             dismiss_topic_, 10, std::bind(&FaceRetinaNode::on_dismiss, this, std::placeholders::_1));
+        sub_rename_ = this->create_subscription<std_msgs::msg::String>(
+            rename_topic_, 10, std::bind(&FaceRetinaNode::on_rename, this, std::placeholders::_1));
 
         write_state();  // 刷新网页状态文件
 
@@ -284,6 +296,7 @@ private:
         }
         enrolling_name_ = name;
         enroll_embs_.clear();
+        enroll_thumb_crop_.release();
         enroll_start_ = this->now();
         RCLCPP_INFO(this->get_logger(), "📝 开始录入 [%s]：请正对摄像头，需要 %d 帧",
                     name.c_str(), enroll_samples_);
@@ -293,11 +306,14 @@ private:
     {
         std::string name = trim_str(msg->data);
         if (name.empty()) return;
+        std::string thumb = gallery_.thumb_of(name);
         if (gallery_.forget(name)) {
             bool ok = gallery_.save(gallery_file_);
+            if (!thumb.empty()) remove_people_thumb(thumb);
             RCLCPP_INFO(this->get_logger(), "🗑️ 已删除 [%s]（保存%s），剩余 %zu 人",
                         name.c_str(), ok ? "成功" : "失败", gallery_.num_people());
             votes_.clear();
+            if (presence_label_ == name) presence_label_.clear();
             write_state();
         } else {
             RCLCPP_WARN(this->get_logger(), "删除 [%s] 失败：库中没有此人", name.c_str());
@@ -332,7 +348,16 @@ private:
                 RCLCPP_WARN(this->get_logger(), "待认领 #%d 没有特征，无法入库", id);
                 return;
             }
-            gallery_.enroll(name, embs);
+            std::string thumb;
+            FaceGalleryPerson *existing = gallery_.find(name);
+            if (existing == nullptr || existing->thumb.empty()) {
+                thumb = copy_pending_thumb_to_people(pending_.items[i].thumb);
+            }
+            gallery_.enroll(name, embs, 30, thumb);
+            if (!thumb.empty()) {
+                FaceGalleryPerson *after = gallery_.find(name);
+                if (after == nullptr || after->thumb != thumb) remove_people_thumb(thumb);
+            }
             bool ok = gallery_.save(gallery_file_);
             remove_pending_at(i);
             save_pending_now();
@@ -371,7 +396,81 @@ private:
         RCLCPP_WARN(this->get_logger(), "忽略失败：待认领 #%d 不存在", id);
     }
 
-    // ---------- 待认领存储 / 网页状态 ----------
+    void on_rename(const std_msgs::msg::String::SharedPtr msg)
+    {
+        std::string data(msg->data);
+        size_t tab = data.find('\t');
+        if (tab == std::string::npos) {
+            RCLCPP_WARN(this->get_logger(), "改名格式应为 '<旧名>\\t<新名>'");
+            return;
+        }
+        std::string old_name = trim_str(data.substr(0, tab));
+        std::string new_name = trim_str(data.substr(tab + 1));
+        if (old_name.empty() || new_name.empty() || old_name == new_name) return;
+        if (gallery_.find(old_name) == nullptr) {
+            RCLCPP_WARN(this->get_logger(), "改名失败：[%s] 不在人脸库", old_name.c_str());
+            return;
+        }
+        bool merged = (gallery_.find(new_name) != nullptr);
+        std::string orphan;
+        if (!gallery_.rename(old_name, new_name, &orphan)) return;
+        bool ok = gallery_.save(gallery_file_);
+        if (!orphan.empty()) remove_people_thumb(orphan);
+        events_.rename_person(old_name, new_name);
+        events_.save(events_file_);
+        if (presence_label_ == old_name) presence_label_ = new_name;
+        votes_.clear();
+        write_state();
+        RCLCPP_INFO(this->get_logger(), "✏️ 已改名 [%s] -> [%s]%s（共 %zu 人；保存%s）",
+                    old_name.c_str(), new_name.c_str(), merged ? "（已合并）" : "",
+                    gallery_.num_people(), ok ? "成功" : "失败");
+    }
+
+    // ---------- 头像文件 / 待认领存储 / 网页状态 ----------
+    std::string new_thumb_name(const char *prefix)
+    {
+        long long ms = (long long)(unix_now() * 1000.0);
+        char buf[80];
+        snprintf(buf, sizeof(buf), "%s_%lld_%d.jpg", prefix, ms, thumb_seq_++);
+        return buf;
+    }
+
+    std::string save_person_thumb_from_crop(const cv::Mat &crop_bgr)
+    {
+        if (crop_bgr.empty()) return "";
+        std::string name = new_thumb_name("t");
+        cv::Mat big;
+        cv::resize(crop_bgr, big, cv::Size(224, 224), 0, 0, cv::INTER_CUBIC);
+        std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, 90};
+        std::string path = people_dir_ + "/" + name;
+        if (!cv::imwrite(path, big, params)) {
+            RCLCPP_WARN(this->get_logger(), "保存头像失败: %s", path.c_str());
+            return "";
+        }
+        return name;
+    }
+
+    std::string copy_pending_thumb_to_people(const std::string &pending_thumb)
+    {
+        if (pending_thumb.empty()) return "";
+        std::string src = pending_dir_ + "/" + pending_thumb;
+        std::ifstream ifs(src, std::ios::binary);
+        if (!ifs) return "";
+        std::string name = new_thumb_name("p");
+        std::string dst = people_dir_ + "/" + name;
+        std::ofstream ofs(dst, std::ios::binary | std::ios::trunc);
+        if (!ofs) return "";
+        ofs << ifs.rdbuf();
+        if (!ofs.good()) return "";
+        return name;
+    }
+
+    void remove_people_thumb(const std::string &thumb)
+    {
+        if (thumb.empty()) return;
+        std::remove((people_dir_ + "/" + thumb).c_str());
+    }
+
     void save_pending_now()
     {
         if (!pending_.save(pending_file_)) {
@@ -406,7 +505,8 @@ private:
             for (size_t i = 0; i < persons.size(); ++i) {
                 if (i) ofs << ",";
                 ofs << "{\"name\":\"" << json_escape(persons[i].name)
-                    << "\",\"embeddings\":" << persons[i].embeddings.size() << "}";
+                    << "\",\"embeddings\":" << persons[i].embeddings.size()
+                    << ",\"thumb\":\"" << json_escape(persons[i].thumb) << "\"}";
             }
             ofs << "],\"pending\":[";
             std::vector<size_t> order(pending_.items.size());
@@ -420,6 +520,15 @@ private:
                 ofs << "{\"id\":" << p.id << ",\"thumb\":\"" << json_escape(p.thumb)
                     << "\",\"count\":" << p.count << ",\"first_seen\":" << p.first_seen
                     << ",\"last_seen\":" << p.last_seen << "}";
+            }
+            ofs << "],\"events\":[";
+            // 识别记录：最新在前
+            for (size_t k = 0; k < events_.items.size(); ++k) {
+                const SeenEvent &e = events_.items[events_.items.size() - 1 - k];
+                if (k) ofs << ",";
+                ofs << "{\"name\":\"" << json_escape(e.name)
+                    << "\",\"similarity\":" << e.similarity << ",\"ts\":" << e.ts
+                    << ",\"thumb\":\"" << json_escape(gallery_.thumb_of(e.name)) << "\"}";
             }
             ofs << "]}";
         }
@@ -544,6 +653,10 @@ private:
         if (best < 0) {
             votes_.clear();         // 人脸丢失：清空投票，避免残留标签
             unknown_streak_ = 0;    // 陌生人连续帧计数清零
+            double now_s = unix_now();
+            if (!presence_label_.empty() && now_s - last_face_ts_ > 3.0) {
+                presence_label_.clear();  // 离开超过 3 秒：下次出现重新触发事件
+            }
             if (show_image_) {
                 draw_and_show(img, result, best, "");
             }
@@ -595,11 +708,16 @@ private:
                 if (!enrolling_name_.empty()) {
                     if (f.score >= 0.6f) {
                         enroll_embs_.push_back(emb);
+                        if (enroll_thumb_crop_.empty()) enroll_thumb_crop_ = crop.clone();
                         RCLCPP_INFO(this->get_logger(), "📝 录入 [%s]: %zu/%d 帧",
                                     enrolling_name_.c_str(), enroll_embs_.size(), enroll_samples_);
                     }
                     if ((int)enroll_embs_.size() >= enroll_samples_) {
-                        gallery_.enroll(enrolling_name_, enroll_embs_);
+                        std::string thumb = save_person_thumb_from_crop(enroll_thumb_crop_);
+                        FaceGalleryPerson *ex = gallery_.find(enrolling_name_);
+                        bool had_thumb = (ex != nullptr && !ex->thumb.empty());
+                        gallery_.enroll(enrolling_name_, enroll_embs_, 30, thumb);
+                        if (had_thumb && !thumb.empty()) remove_people_thumb(thumb);
                         bool ok = gallery_.save(gallery_file_);
                         RCLCPP_INFO(this->get_logger(),
                                     "✅ 已录入 [%s]（共 %zu 人 / %zu 条特征，保存%s）",
@@ -607,6 +725,7 @@ private:
                                     gallery_.num_embeddings(), ok ? "成功" : "失败");
                         enrolling_name_.clear();
                         enroll_embs_.clear();
+                        enroll_thumb_crop_.release();
                         votes_.clear();
                         write_state();
                     } else if ((this->now() - enroll_start_).seconds() > 8.0) {
@@ -615,6 +734,7 @@ private:
                                     enrolling_name_.c_str(), enroll_embs_.size(), enroll_samples_);
                         enrolling_name_.clear();
                         enroll_embs_.clear();
+                        enroll_thumb_crop_.release();
                     }
                 }
 
@@ -668,6 +788,45 @@ private:
                     }
                 } else {
                     unknown_streak_ = 0;
+                }
+
+                // ---- 出现事件（语音问好/陌生人提问 + 已登记人物留痕）----
+                {
+                    double now_s = unix_now();
+                    std::string label;
+                    bool definite = false;
+                    if (face_msg.known) {
+                        label = face_msg.name;
+                        definite = true;
+                    } else if (raw_unknown && enrolling_name_.empty() && f.score >= 0.6f &&
+                               eye_dist >= capture_min_eye_) {
+                        label = "__unknown__";
+                        definite = true;
+                    }
+                    if (definite) {
+                        last_face_ts_ = now_s;
+                        if (presence_label_ != label) {
+                            presence_label_ = label;
+                            bool dup = (last_event_key_ == label && (now_s - last_event_ts_) < 4.0);
+                            if (!dup) {
+                                last_event_key_ = label;
+                                last_event_ts_ = now_s;
+                                std_msgs::msg::String ev;
+                                if (label == "__unknown__") {
+                                    ev.data = "unknown";
+                                    pub_event_->publish(ev);
+                                } else {
+                                    ev.data = "known:" + label;
+                                    pub_event_->publish(ev);
+                                    events_.add(label, face_msg.similarity, now_s, 200);
+                                    if (!events_.save(events_file_)) {
+                                        RCLCPP_WARN(this->get_logger(), "保存出现记录失败");
+                                    }
+                                    write_state();
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 unknown_streak_ = 0;
@@ -749,20 +908,26 @@ private:
 
     // ---- 人脸识别成员 ----
     rclcpp::Publisher<npu_tracker_node::msg::FaceRecognition>::SharedPtr pub_face_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub_event_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_enroll_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_forget_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_assign_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_dismiss_;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_rename_;
     std::string face_topic_;
     std::string enroll_topic_;
     std::string forget_topic_;
     std::string assign_topic_;
     std::string dismiss_topic_;
+    std::string rename_topic_;
+    std::string event_topic_;
     std::string arcface_model_path_;
     std::string faces_dir_;
     std::string gallery_file_;
     std::string pending_dir_;
     std::string pending_file_;
+    std::string people_dir_;
+    std::string events_file_;
     std::string state_file_;
     bool enable_face_id_;
     float face_threshold_;
@@ -786,6 +951,15 @@ private:
     bool arc_ready_;
     int arcface_dim_;
     FaceGallery gallery_;
+    SeenLog events_;
+    cv::Mat enroll_thumb_crop_;
+    int thumb_seq_ = 0;
+
+    // 出现事件/语音问好状态（C++ 只发事件，语音由 face_greeter 节点负责）
+    std::string presence_label_;
+    double last_face_ts_ = 0.0;
+    std::string last_event_key_;
+    double last_event_ts_ = 0.0;
 
     struct VoteItem {
         std::string name;

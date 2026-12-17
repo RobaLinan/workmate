@@ -85,6 +85,7 @@ add_executable(face_retina_node
     face_retina/face_align.cc
     face_retina/face_gallery.cc
     face_retina/face_pending.cc
+    face_retina/face_events.cc
 )
 
 target_include_directories(face_retina_node PRIVATE

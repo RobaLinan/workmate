@@ -1,14 +1,13 @@
 import json
 import os
-import subprocess
-import tempfile
 import threading
-from urllib.parse import urlsplit
 
 import requests
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Bool, String
+
+from workmate_control.tts_cache import speak_cached
 
 ALLOWED_EXPR = [
     "idle", "happy", "sad", "surprised", "angry", "confused",
@@ -101,6 +100,7 @@ class VoiceRouter(Node):
         self.declare_parameter("tts_voice", "YunxiaNeural||cheerful")
         self.declare_parameter("player", "paplay")  # paplay(走 pulse) 或 aplay
         self.declare_parameter("aplay_device", "default")
+        self.declare_parameter("tts_cache_dir", os.path.expanduser("~/.workmate_tts_cache"))
 
         self.ds_url = str(self.get_parameter("ds_url").value)
         self.model = str(self.get_parameter("model").value)
@@ -111,6 +111,7 @@ class VoiceRouter(Node):
         self.tts_voice = str(self.get_parameter("tts_voice").value)
         self.player = str(self.get_parameter("player").value)
         self.aplay_device = str(self.get_parameter("aplay_device").value)
+        self.tts_cache_dir = os.path.expanduser(str(self.get_parameter("tts_cache_dir").value))
 
         self.ds_key = self._read_secret("ds_key_file")
         self.ha_token = self._read_secret("ha_token_file")
@@ -253,61 +254,19 @@ class VoiceRouter(Node):
             stop.set()
 
     def _say_worker_body(self, text: str):
-        headers = {"Authorization": f"Bearer {self.ha_token}", "Content-Type": "application/json"}
-        try:
-            r = requests.post(
-                f"{self.ha_url}/api/tts_get_url",
-                headers=headers,
-                json={
-                    "platform": self.tts_platform,
-                    "message": text,
-                    "language": self.tts_language,
-                    "options": {"voice": self.tts_voice},
-                },
-                timeout=10.0,
-            )
-            r.raise_for_status()
-            url = r.json().get("url", "")
-            if not url:
-                self.get_logger().error(f"TTS 无 url 返回: {r.text[:200]}")
-                return
-            # HA 经反向代理访问时会返回内网 url（机器人在外网不可达），统一改走公网入口
-            parts = urlsplit(url)
-            fetch_url = f"{self.ha_url}{parts.path}"
-            if parts.query:
-                fetch_url += f"?{parts.query}"
-            audio = requests.get(fetch_url, headers={"Authorization": f"Bearer {self.ha_token}"}, timeout=10.0)
-            audio.raise_for_status()
-        except Exception as e:
-            self.get_logger().error(f"TTS 请求失败: {e}")
-            self._expr("confused")
-            return
-
-        with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
-            f.write(audio.content)
-            src = f.name
-        wav = src + ".wav"
-        env = dict(os.environ)
-        env.setdefault("XDG_RUNTIME_DIR", "/run/user/1000")
-        env.setdefault("PULSE_SERVER", "unix:/run/user/1000/pulse/native")
-        ok = False
-        try:
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-ar", "16000", "-ac", "1", wav],
-                           check=True, timeout=10)
-            if self.player == "aplay":
-                cmd = ["aplay", "-q", "-D", self.aplay_device, wav]
-            else:
-                cmd = ["paplay", wav]
-            subprocess.run(cmd, check=True, timeout=30, env=env)
-            ok = True
-        except Exception as e:
-            self.get_logger().error(f"播放失败: {e}")
-        finally:
-            for p in (src, wav):
-                try:
-                    os.unlink(p)
-                except OSError:
-                    pass
+        # 统一走本地缓存：TTS 合成一次后同文本直接从本地 wav 播放
+        ok, _cached = speak_cached(
+            text,
+            ha_url=self.ha_url,
+            ha_token=self.ha_token,
+            platform=self.tts_platform,
+            language=self.tts_language,
+            voice=self.tts_voice,
+            player=self.player,
+            aplay_device=self.aplay_device,
+            cache_dir=self.tts_cache_dir,
+            logger=self.get_logger(),
+        )
         self._expr("listening" if ok else "confused")
 
 

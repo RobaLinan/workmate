@@ -77,13 +77,18 @@ RetinaFace(NPU) → 5 点对齐 112×112 → ArcFace w600k_mbf RKNN(NPU, 512 维
 http://<机器人IP>:8765/
 ```
 
-页面列出“待认领的面孔”（按最近出现排序，显示出现次数/时间），卡片输入框填名字点“登记”
-（输入已有名字 = 合并到该人）或“忽略”；下方列出已登记的人，可删除。
+页面内容：
+- **待认领的面孔**：按最近出现排序（显示出现次数/时间），卡片输入框填名字点“登记”
+  （输入已有名字 = 合并到该人）或“忽略”
+- **已登记的人**：头像缩略图 + 名字 + 特征数，支持**改名**（改成已有名字会合并两个人，历史记录同步改名）和**删除**
+- **识别记录**：已登记的人每次出现自动留痕（头像、名字、时间、相似度），最新在前（节点保留最近 200 条）
+
 `face_id_web` 节点随 bringup 启动（`workmate_control/face_id_web.py`，仅标准库 + rclpy），也可单独跑：
 `ros2 run workmate_control face_id_web --ros-args -p port:=8765`。
 
-数据目录 `~/.workmate_faces/`：`gallery.yml` 已登记人脸库、`pending.yml` 待认领聚类、
-`state.json` 网页状态（原子写入）、`pending/` 缩略图。节点重启后自动恢复待认领。
+数据目录 `~/.workmate_faces/`：`gallery.yml` 已登记人脸库（含头像文件名）、`pending.yml` 待认领聚类、
+`events.yml` 识别记录、`state.json` 网页状态（原子写入）、`pending/` 待认领缩略图、`people/` 已登记头像。
+节点重启后自动恢复待认领、人脸库与记录。
 
 也保留了话题操作（可选）：
 
@@ -92,6 +97,8 @@ ros2 topic pub --once /face_id/enroll std_msgs/msg/String "{data: roba}"   # 正
 ros2 topic pub --once /face_id/forget std_msgs/msg/String "{data: roba}"
 ros2 topic pub --once /face_id/assign std_msgs/msg/String "{data: '3 roba'}"  # 把待认领 #3 认领为 roba
 ros2 topic pub --once /face_id/dismiss std_msgs/msg/String "{data: '3'}"      # 忽略待认领 #3
+ros2 topic pub --once /face_id/rename std_msgs/msg/String '{data: "roba\tRoba"}'  # 改名为 Roba（旧名\t新名）
+ros2 topic echo /face_id/event                                                # 出现事件（问好用）
 ros2 topic echo /face_recognition
 ros2 run npu_tracker_node face_retina_node -p show_image:=true                 # 调试图
 ```
@@ -109,9 +116,28 @@ ros2 run npu_tracker_node face_retina_node -p show_image:=true                 #
 | `capture_min_eye` | `20` | 瞳距像素下限（太小/太远不抓拍） |
 | `pending_threshold` | `0.45` | 待认领聚类合并阈值（同一人不同帧达到才并到一张卡；可在线调） |
 | `max_pending` / `max_pending_embeddings` | `30` / `8` | 最多待认领人数（超出丢最久未见）/ 每张卡最多存的特征条数 |
-| `enroll_topic` / `forget_topic` / `assign_topic` / `dismiss_topic` | `/face_id/enroll` `/face_id/forget` `/face_id/assign` `/face_id/dismiss` | 人脸库维护话题（std_msgs/String） |
+| `enroll_topic` / `forget_topic` / `assign_topic` / `dismiss_topic` / `rename_topic` | `/face_id/enroll` `/face_id/forget` `/face_id/assign` `/face_id/dismiss` `/face_id/rename` | 人脸库维护话题（std_msgs/String；rename 为 `旧名\t新名`） |
+| `event_topic` | `/face_id/event` | 出现事件（`known:<姓名>` / `unknown`，留给语音问好） |
 | `enroll_samples` | `6` | 话题录入采样帧数（8 秒内采不够自动取消） |
 | `vote_window` / `vote_min` | `3` / `2` | 多帧投票窗口 / 最少命中帧数（`vote_min:=1` 为逐帧输出） |
+
+### 语音问好（`face_greeter`，TTS 缓存本地）
+
+`face_retina_node` 在出现状态切换时向 `/face_id/event` 发事件（同一人/陌生人持续在面前只触发一次，离开 3 秒后再出现重新触发）：
+
+- 已登记的人：`known:<姓名>` → `face_greeter` 播报「你好，<姓名>」
+- 不认识的人：`unknown` → 播报「你好，你是谁啊？」
+
+`voice_router` 的回复与问好共用 `workmate_control/tts_cache.py`：HA TTS 合成一次后把 16k 单声道 wav
+缓存在 `~/.workmate_tts_cache/<sha1>.wav`（旁边 `.txt` 为文本，方便排查），后续同文本直接播本地缓存，
+不再访问网络与 ffmpeg。`face_greeter` 随 bringup 启动；关键参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `event_topic` | `/face_id/event` | 出现事件话题 |
+| `known_greeting` / `unknown_greeting` | `你好，{name}` / `你好，你是谁啊？` | 播报文案 |
+| `tts_cache_dir` | `~/.workmate_tts_cache` | 语音缓存目录（`voice_router` 同名参数，同一目录） |
+| `ha_url` / `ha_token_file` / `tts_voice` / `player` 等 | 同 `voice_router` | HA TTS 与播放器配置 |
 
 模型：InsightFace `buffalo_s` 里的 `w600k_mbf.onnx`（MobileFaceNet）；用 `rknn-toolkit2 2.5.0`（`src/npu_tracker_node/model/convert_arcface.py`，
 RK3588 int8，校准集 300 张 LFW 对齐人脸）转出 `model/ArcFace_w600k_mbf.rknn`；PC 模拟器 vs ONNX 特征余弦均值 0.985，阈值区分度基本不变。

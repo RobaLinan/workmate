@@ -33,6 +33,7 @@ setup(
             'simple_control = workmate_control.simple_control:main', # 唤醒词→追踪开关+表情
             'voice_router = workmate_control.voice_router:main', # LLM 意图路由+动作执行
             'face_id_web = workmate_control.face_id_web:main', # 人脸认领 Web 页面（待认领→输入姓名入库）
+            'face_greeter = workmate_control.face_greeter:main', # 人脸出现语音问好（TTS 本地缓存）
             ],
         },
     )

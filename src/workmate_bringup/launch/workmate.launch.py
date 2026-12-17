@@ -192,6 +192,14 @@ def generate_launch_description():
             output='screen',
         ),
 
+        # 5.7 【问好】人脸出现语音：认识的人“你好，xxx”，陌生人“你好，你是谁啊？”（TTS 缓存本地）
+        Node(
+            package='workmate_control',
+            executable='face_greeter',
+            name='face_greeter_node',
+            output='screen',
+        ),
+
         # 6. 脸
         expression_node,
 
