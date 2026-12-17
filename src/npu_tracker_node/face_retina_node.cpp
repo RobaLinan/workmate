@@ -432,7 +432,6 @@ private:
     {
         double now_s = unix_now();
         int idx = pending_.find_similar(emb, pending_threshold_);
-        RCLCPP_INFO(this->get_logger(), "[dbg] capture enter idx=%d items=%zu", idx, pending_.items.size());
         if (idx >= 0) {
             PendingFace &p = pending_.items[idx];
             p.count++;
@@ -474,22 +473,15 @@ private:
         p.embeddings.push_back(emb);
 
         std::string thumb_path = pending_dir_ + "/" + p.thumb;
-        RCLCPP_INFO(this->get_logger(), "[dbg] new cluster id=%d thumb=%s", p.id, thumb_path.c_str());
         cv::Mat big;
         cv::resize(crop_bgr, big, cv::Size(224, 224), 0, 0, cv::INTER_CUBIC);
-        RCLCPP_INFO(this->get_logger(), "[dbg] resize ok %dx%d", big.cols, big.rows);
         std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, 90};
-        bool wrote = cv::imwrite(thumb_path, big, params);
-        RCLCPP_INFO(this->get_logger(), "[dbg] imwrite=%d", (int)wrote);
-        if (!wrote) {
+        if (!cv::imwrite(thumb_path, big, params)) {
             RCLCPP_WARN(this->get_logger(), "保存缩略图失败: %s", thumb_path.c_str());
         }
         pending_.items.push_back(std::move(p));
-        RCLCPP_INFO(this->get_logger(), "[dbg] pushed");
         save_pending_now();
-        RCLCPP_INFO(this->get_logger(), "[dbg] pending saved");
         write_state();
-        RCLCPP_INFO(this->get_logger(), "[dbg] state written");
         RCLCPP_INFO(this->get_logger(), "📸 发现陌生人 #%d，已拍照待认领（待认领 %zu 个）",
                     pending_.items.back().id, pending_.items.size());
     }
@@ -596,7 +588,6 @@ private:
 
             std::vector<float> emb((size_t)arcface_dim_, 0.0f);
             int dim = inference_arcface_model(&arc_ctx_, crop_rgb.data, emb.data(), (int)emb.size());
-            RCLCPP_INFO(this->get_logger(), "[dbg] arcface dim=%d", dim);
             if (dim > 0) {
                 emb.resize((size_t)dim);
 
