@@ -32,6 +32,7 @@ setup(
             'asr_node = workmate_control.asr_node:main', # 如果有 main 函数
             'simple_control = workmate_control.simple_control:main', # 唤醒词→追踪开关+表情
             'voice_router = workmate_control.voice_router:main', # LLM 意图路由+动作执行
+            'face_id_web = workmate_control.face_id_web:main', # 人脸认领 Web 页面（待认领→输入姓名入库）
             ],
         },
     )

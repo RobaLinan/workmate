@@ -14,6 +14,13 @@ find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(cv_bridge REQUIRED)
+find_package(rosidl_default_generators REQUIRED)
+
+# 自定义消息：人脸识别结果（/face_recognition）
+rosidl_generate_interfaces(${PROJECT_NAME}
+    "msg/FaceRecognition.msg"
+    DEPENDENCIES std_msgs
+)
 
 # ==========================================
 # 3. 引入第三方依赖
@@ -71,6 +78,9 @@ ament_target_dependencies(${PROJECT_NAME}
 add_executable(face_retina_node
     face_retina_node.cpp
     face_retina/retinaface.cc
+    face_retina/arcface.cc
+    face_retina/face_align.cc
+    face_retina/face_gallery.cc
 )
 
 target_include_directories(face_retina_node PRIVATE
@@ -92,9 +102,14 @@ target_link_libraries(face_retina_node
 ament_target_dependencies(face_retina_node
     rclcpp
     sensor_msgs
-	cv_bridge
-	ament_index_cpp
+    std_msgs
+    cv_bridge
+    ament_index_cpp
 )
+
+# 人脸识别消息类型支持（npu_tracker_node/msg/FaceRecognition）
+rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} rosidl_typesupport_cpp)
+target_link_libraries(face_retina_node "${cpp_typesupport_target}")
 
 # ==========================================
 # 6. 👑 ROS 2 专属安装规则 (Install Rules)
@@ -116,4 +131,6 @@ install(FILES ${RKNN_FILES}
 # ==========================================
 # 7. 收尾：声明这是一个 Ament 包
 # ==========================================
+ament_export_dependencies(rosidl_default_runtime)
+
 ament_package()

@@ -54,6 +54,69 @@ python3 ~/workmate_ws/models/run_gaze.py --detect
 - 尺寸测距的观测者反馈环：深度只做**分区级**控制（不连续伺服距离），连续伺服会自激摆动
 - 贴近时的"退让"来自基座锚定目标的距离奖励，空间只有几厘米（基座固定，无底盘）
 
+## 人脸识别（ArcFace RKNN，2026-12-17）
+
+`face_retina_node` 在原有 `/person_detection_2d`（供凝视策略，行为不变）之外新增识别链路：
+
+```
+RetinaFace(NPU) → 5 点对齐 112×112 → ArcFace w600k_mbf RKNN(NPU, 512 维特征) → 余弦比对/多帧投票
+        └── /person_detection_2d（原有）
+        └── /face_recognition（新增，npu_tracker_node/msg/FaceRecognition）
+```
+
+`/face_recognition` 字段：最大人脸框 `x1 y1 x2 y2`、`score`、`landmarks[10]`（左眼/右眼/鼻尖/左嘴角/右嘴角，xy 交替，倒装纠正后的正向坐标）、
+`known`、`name`（未匹配为 `""`）、`similarity`（与最相似已登记人脸的余弦相似度）。
+多帧投票：`vote_window`（默认 3）帧里至少 `vote_min`（默认 2）帧命中同一人才输出名字。
+
+### 陌生人拍照 → 网页认领（Google Photos 风格）
+
+机器人遇到不认识的人（库为空时所有人也算“不认识”）会自动抓拍：按 `pending_threshold` 聚类成待认领面孔
+（缩略图存 `~/.workmate_faces/pending/p<id>.jpg`），网页打开：
+
+```
+http://<机器人IP>:8765/
+```
+
+页面列出“待认领的面孔”（按最近出现排序，显示出现次数/时间），卡片输入框填名字点“登记”
+（输入已有名字 = 合并到该人）或“忽略”；下方列出已登记的人，可删除。
+`face_id_web` 节点随 bringup 启动（`workmate_control/face_id_web.py`，仅标准库 + rclpy），也可单独跑：
+`ros2 run workmate_control face_id_web --ros-args -p port:=8765`。
+
+数据目录 `~/.workmate_faces/`：`gallery.yml` 已登记人脸库、`pending.yml` 待认领聚类、
+`state.json` 网页状态（原子写入）、`pending/` 缩略图。节点重启后自动恢复待认领。
+
+也保留了话题操作（可选）：
+
+```bash
+ros2 topic pub --once /face_id/enroll std_msgs/msg/String "{data: roba}"   # 正对摄像头 1~2 秒采 6 帧
+ros2 topic pub --once /face_id/forget std_msgs/msg/String "{data: roba}"
+ros2 topic pub --once /face_id/assign std_msgs/msg/String "{data: '3 roba'}"  # 把待认领 #3 认领为 roba
+ros2 topic pub --once /face_id/dismiss std_msgs/msg/String "{data: '3'}"      # 忽略待认领 #3
+ros2 topic echo /face_recognition
+ros2 run npu_tracker_node face_retina_node -p show_image:=true                 # 调试图
+```
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `faces_dir` | `~/.workmate_faces` | 数据目录（人脸库/待认领/状态/缩略图） |
+| `face_topic` | `/face_recognition` | 识别结果话题（自定义 msg） |
+| `enable_face_id` | `true` | 关闭后仍发检测框/关键点，`known=false`，也不抓拍 |
+| `arcface_model_path` | 包内 `model/ArcFace_w600k_mbf.rknn` | ArcFace RKNN 模型 |
+| `face_threshold` | `0.35` | 余弦相似度阈值（LFW 实测：同人 p5≈0.41，异人 p99≈0.18；可在线调） |
+| `gallery_file` | `<faces_dir>/gallery.yml` | 已登记人脸库（可传绝对路径覆盖） |
+| `unknown_capture` | `true` | 陌生人自动拍照/聚类 |
+| `capture_min_frames` | `2` | 连续多少帧未匹配才抓拍（防抖，200ms/帧） |
+| `capture_min_eye` | `20` | 瞳距像素下限（太小/太远不抓拍） |
+| `pending_threshold` | `0.45` | 待认领聚类合并阈值（同一人不同帧达到才并到一张卡；可在线调） |
+| `max_pending` / `max_pending_embeddings` | `30` / `8` | 最多待认领人数（超出丢最久未见）/ 每张卡最多存的特征条数 |
+| `enroll_topic` / `forget_topic` / `assign_topic` / `dismiss_topic` | `/face_id/enroll` `/face_id/forget` `/face_id/assign` `/face_id/dismiss` | 人脸库维护话题（std_msgs/String） |
+| `enroll_samples` | `6` | 话题录入采样帧数（8 秒内采不够自动取消） |
+| `vote_window` / `vote_min` | `3` / `2` | 多帧投票窗口 / 最少命中帧数（`vote_min:=1` 为逐帧输出） |
+
+模型：InsightFace `buffalo_s` 里的 `w600k_mbf.onnx`（MobileFaceNet）；用 `rknn-toolkit2 2.5.0`（`src/npu_tracker_node/model/convert_arcface.py`，
+RK3588 int8，校准集 300 张 LFW 对齐人脸）转出 `model/ArcFace_w600k_mbf.rknn`；PC 模拟器 vs ONNX 特征余弦均值 0.985，阈值区分度基本不变。
+编译需要 `ros-humble-rosidl-default-generators`（自定义 msg，ROS 桌面版自带）。
+
 ## Makefile
 
 `make sync`（rl/→thinkoffice）、`train`、`eval`、`deploy`（导出→机器人+本地 rl/exports）、

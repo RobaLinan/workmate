@@ -183,6 +183,15 @@ def generate_launch_description():
             output='screen',
         ),
 
+        # 5.6 【认领】人脸认领 Web 页面（陌生人自动拍照 → http://<机器人>:8765/ 输入姓名入库）
+        Node(
+            package='workmate_control',
+            executable='face_id_web',
+            name='face_id_web_node',
+            parameters=[{'port': 8765, 'faces_dir': '~/.workmate_faces'}],
+            output='screen',
+        ),
+
         # 6. 脸
         expression_node,
 
