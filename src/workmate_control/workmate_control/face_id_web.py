@@ -207,6 +207,7 @@ function makeCard(p) {
       setTimeout(() => refresh(), 600);
     } catch (e) { toast('失败：' + e.message); dis.disabled = false; }
   };
+  el.append(img, meta, form);
   return { el, metaText };
 }
 
