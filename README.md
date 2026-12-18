@@ -109,7 +109,11 @@ ros2 run npu_tracker_node face_retina_node -p show_image:=true                 #
 | `face_topic` | `/face_recognition` | 识别结果话题（自定义 msg） |
 | `enable_face_id` | `true` | 关闭后仍发检测框/关键点，`known=false`，也不抓拍 |
 | `arcface_model_path` | 包内 `model/ArcFace_w600k_mbf.rknn` | ArcFace RKNN 模型 |
-| `face_threshold` | `0.35` | 余弦相似度阈值（LFW 实测：同人 p5≈0.41，异人 p99≈0.18；可在线调） |
+| `face_threshold` | `0.35` | 余弦相似度进入阈值（LFW 实测：同人 p5≈0.41，异人 p99≈0.18；可在线调） |
+| `face_threshold_exit` | `0.25` | 滞回回退阈值：身份确认后只要相似度不低于此值就保持（防阈值附近抖动） |
+| `known_hold_s` | `1.0` | 相似度跌破回退阈值后，仍保留已确认身份的时间 [s] |
+| `unknown_greet_delay_s` | `1.0` | 陌生人连续保持未知多久才视为“出现”并触发播报/记录 [s] |
+| `greet_cooldown_s` | `8.0` | 同一身份（含陌生人）两次问候事件/识别记录的最小间隔 [s] |
 | `gallery_file` | `<faces_dir>/gallery.yml` | 已登记人脸库（可传绝对路径覆盖） |
 | `unknown_capture` | `true` | 陌生人自动拍照/聚类 |
 | `capture_min_frames` | `2` | 连续多少帧未匹配才抓拍（防抖，200ms/帧） |
@@ -123,10 +127,17 @@ ros2 run npu_tracker_node face_retina_node -p show_image:=true                 #
 
 ### 语音问好（`face_greeter`，TTS 缓存本地）
 
-`face_retina_node` 在出现状态切换时向 `/face_id/event` 发事件（同一人/陌生人持续在面前只触发一次，离开 3 秒后再出现重新触发）：
+`face_retina_node` 在确认的“出现”状态切换时向 `/face_id/event` 发事件：
 
 - 已登记的人：`known:<姓名>` → `face_greeter` 播报「你好，<姓名>」
 - 不认识的人：`unknown` → 播报「你好，你是谁啊？」
+
+防抖动/防刷屏机制（解决相似度在阈值附近晃动时“一秒认出、一秒认不出”反复触发语音）：
+- 采集阈值 `face_threshold`（0.35）+ 回退阈值 `face_threshold_exit`（0.25）滞回：确认身份后相似度不跌破回退阈值就一直保持；
+  跌破后还要持续超过 `known_hold_s`（1s）才清空身份
+- 陌生人需连续保持未知 `unknown_greet_delay_s`（1s）才算“出现”，偶发漏识别不会立刻改口
+- 同一身份（含 `unknown`）两次问候事件/识别记录至少间隔 `greet_cooldown_s`（8s）
+- 离开画面超过 3 秒才清空出现状态，下次出现重新触发
 
 `voice_router` 的回复与问好共用 `workmate_control/tts_cache.py`：HA TTS 合成一次后把**原始音频**
 （HA Cloud TTS 返回 mp3）直接缓存在 `~/.workmate_tts_cache/<sha1>.<ext>`（旁边 `.txt` 为文本，方便排查），

@@ -146,6 +146,10 @@ public:
         arcface_model_path_ = this->get_parameter("arcface_model_path").as_string();
         this->declare_parameter<double>("face_threshold", 0.35);
         face_threshold_ = (float)this->get_parameter("face_threshold").as_double();
+        // 回退阈值：确认身份后只要相似度不低于此值就保持，避免在阈值附近抖动导致反复切换
+        this->declare_parameter<double>("face_threshold_exit", 0.25);
+        face_threshold_exit_ = (float)this->get_parameter("face_threshold_exit").as_double();
+        if (face_threshold_exit_ > face_threshold_) face_threshold_exit_ = face_threshold_;
         this->declare_parameter<std::string>("enroll_topic", "/face_id/enroll");
         enroll_topic_ = this->get_parameter("enroll_topic").as_string();
         this->declare_parameter<std::string>("forget_topic", "/face_id/forget");
@@ -164,6 +168,16 @@ public:
         vote_window_ = std::max(1, (int)this->get_parameter("vote_window").as_int());
         this->declare_parameter<int>("vote_min", 2);
         vote_min_ = std::max(1, (int)this->get_parameter("vote_min").as_int());
+        // 稳定/防抖参数：
+        // known_hold_s: 已确认身份后，相似度跌到下回退阈值仍保留这么久（秒）
+        // unknown_greet_delay_s: 陌生人需连续保持未知这么久才视为“出现”（播报/拍待认领）
+        // greet_cooldown_s: 同一个身份（含 unknown）两次问候事件的最小间隔
+        this->declare_parameter<double>("known_hold_s", 1.0);
+        known_hold_s_ = std::max(0.0, this->get_parameter("known_hold_s").as_double());
+        this->declare_parameter<double>("unknown_greet_delay_s", 1.0);
+        unknown_greet_delay_s_ = std::max(0.0, this->get_parameter("unknown_greet_delay_s").as_double());
+        this->declare_parameter<double>("greet_cooldown_s", 8.0);
+        greet_cooldown_s_ = std::max(0.0, this->get_parameter("greet_cooldown_s").as_double());
 
         // ---- 陌生人拍照 / 待认领参数 ----
         this->declare_parameter<bool>("unknown_capture", true);
@@ -218,8 +232,9 @@ public:
             if (init_arcface_model(arcface_model_path_.c_str(), &arc_ctx_) == 0) {
                 arc_ready_ = true;
                 arcface_dim_ = arc_ctx_.emb_dim;
-                RCLCPP_INFO(this->get_logger(), "🧠 ArcFace 已加载: %s (dim=%d, threshold=%.2f)",
-                            arcface_model_path_.c_str(), arcface_dim_, face_threshold_);
+                RCLCPP_INFO(this->get_logger(), "🧠 ArcFace 已加载: %s (dim=%d, enter=%.2f exit=%.2f, hold=%.1fs, unknown_delay=%.1fs, cooldown=%.1fs)",
+                            arcface_model_path_.c_str(), arcface_dim_, face_threshold_, face_threshold_exit_,
+                            known_hold_s_, unknown_greet_delay_s_, greet_cooldown_s_);
             } else {
                 RCLCPP_ERROR(this->get_logger(),
                              "ArcFace 模型加载失败: %s；继续只发检测框（known=false）",
@@ -270,7 +285,21 @@ private:
                 RCLCPP_INFO(this->get_logger(), "detect_period_ms -> %.0f", detect_period_ms_);
             } else if (p.get_name() == "face_threshold") {
                 face_threshold_ = (float)p.as_double();
+                if (face_threshold_exit_ > face_threshold_) face_threshold_exit_ = face_threshold_;
                 RCLCPP_INFO(this->get_logger(), "face_threshold -> %.2f", face_threshold_);
+            } else if (p.get_name() == "face_threshold_exit") {
+                face_threshold_exit_ = (float)p.as_double();
+                if (face_threshold_exit_ > face_threshold_) face_threshold_exit_ = face_threshold_;
+                RCLCPP_INFO(this->get_logger(), "face_threshold_exit -> %.2f", face_threshold_exit_);
+            } else if (p.get_name() == "known_hold_s") {
+                known_hold_s_ = std::max(0.0, p.as_double());
+                RCLCPP_INFO(this->get_logger(), "known_hold_s -> %.2f", known_hold_s_);
+            } else if (p.get_name() == "unknown_greet_delay_s") {
+                unknown_greet_delay_s_ = std::max(0.0, p.as_double());
+                RCLCPP_INFO(this->get_logger(), "unknown_greet_delay_s -> %.2f", unknown_greet_delay_s_);
+            } else if (p.get_name() == "greet_cooldown_s") {
+                greet_cooldown_s_ = std::max(0.0, p.as_double());
+                RCLCPP_INFO(this->get_logger(), "greet_cooldown_s -> %.2f", greet_cooldown_s_);
             } else if (p.get_name() == "vote_min") {
                 vote_min_ = std::max(1, (int)p.as_int());
                 RCLCPP_INFO(this->get_logger(), "vote_min -> %d", vote_min_);
@@ -314,6 +343,12 @@ private:
                         name.c_str(), ok ? "成功" : "失败", gallery_.num_people());
             votes_.clear();
             if (presence_label_ == name) presence_label_.clear();
+            if (stable_name_ == name) {
+                stable_name_.clear();
+                stable_sim_ = 0.0f;
+                last_good_ts_ = 0.0;
+            }
+            greet_last_ts_.erase(name);
             write_state();
         } else {
             RCLCPP_WARN(this->get_logger(), "删除 [%s] 失败：库中没有此人", name.c_str());
@@ -419,6 +454,16 @@ private:
         events_.rename_person(old_name, new_name);
         events_.save(events_file_);
         if (presence_label_ == old_name) presence_label_ = new_name;
+        if (stable_name_ == old_name) stable_name_ = new_name;
+        {
+            auto git = greet_last_ts_.find(old_name);
+            if (git != greet_last_ts_.end()) {
+                if (greet_last_ts_.find(new_name) == greet_last_ts_.end()) {
+                    greet_last_ts_[new_name] = git->second;
+                }
+                greet_last_ts_.erase(git);
+            }
+        }
         votes_.clear();
         write_state();
         RCLCPP_INFO(this->get_logger(), "✏️ 已改名 [%s] -> [%s]%s（共 %zu 人；保存%s）",
@@ -654,8 +699,15 @@ private:
             votes_.clear();         // 人脸丢失：清空投票，避免残留标签
             unknown_streak_ = 0;    // 陌生人连续帧计数清零
             double now_s = unix_now();
-            if (!presence_label_.empty() && now_s - last_face_ts_ > 3.0) {
-                presence_label_.clear();  // 离开超过 3 秒：下次出现重新触发事件
+            if (now_s - last_face_ts_ > 3.0) {
+                // 离开画面超过 3 秒：清空出现状态，下次出现重新触发事件
+                if (!presence_label_.empty() || !stable_name_.empty()) {
+                    presence_label_.clear();
+                    stable_name_.clear();
+                    stable_sim_ = 0.0f;
+                    last_good_ts_ = 0.0;
+                    unknown_since_ = 0.0;
+                }
             }
             if (show_image_) {
                 draw_and_show(img, result, best, "");
@@ -703,6 +755,7 @@ private:
             int dim = inference_arcface_model(&arc_ctx_, crop_rgb.data, emb.data(), (int)emb.size());
             if (dim > 0) {
                 emb.resize((size_t)dim);
+                double now_s = unix_now();
 
                 // ---- 录入采样（话题 /face_id/enroll，兼容旧流程）----
                 if (!enrolling_name_.empty()) {
@@ -738,15 +791,34 @@ private:
                     }
                 }
 
-                // ---- 识别比对 + 多帧投票 ----
-                bool raw_unknown = true;  // 本帧原始匹配结果：库空或未达阈值都算"未认识"
+                // ---- 识别比对 + 滞回稳定（防阈值附近抖动）----
+                // 进入阈值 face_threshold_（需投票确认），确认后只要相似度不低于
+                // face_threshold_exit_ 就保持身份；低于后超过 known_hold_s 才清空。
+                bool raw_unknown = true;  // 本帧是否达到“进入阈值”命中（用于抓拍防抖）
+                bool stable_unknown = true;
                 if (!gallery_.empty()) {
                     float sim = 0.0f;
-                    std::string cand = gallery_.match(emb, face_threshold_, &sim);
-                    raw_unknown = cand.empty();
-                    votes_.push_back({cand, sim});
+                    std::string best = gallery_.match(emb, face_threshold_exit_, &sim);
+                    raw_unknown = best.empty() || (sim < face_threshold_);
+                    if (!best.empty() && sim >= face_threshold_) {
+                        votes_.push_back({best, sim});
+                    } else {
+                        votes_.push_back({"", sim});
+                    }
                     while ((int)votes_.size() > vote_window_) votes_.pop_front();
 
+                    // 已确认身份的保留判断（滞回）
+                    if (!stable_name_.empty()) {
+                        if (best == stable_name_ && sim >= face_threshold_exit_) {
+                            last_good_ts_ = now_s;
+                            stable_sim_ = sim;
+                        } else if (now_s - last_good_ts_ > known_hold_s_) {
+                            stable_name_.clear();
+                            stable_sim_ = 0.0f;
+                        }
+                    }
+
+                    // 投票确认新身份 / 切换身份
                     std::map<std::string, int> cnt;
                     for (const auto& v : votes_) {
                         if (!v.name.empty()) cnt[v.name]++;
@@ -759,29 +831,34 @@ private:
                             win_name = kv.first;
                         }
                     }
-                    if (win_cnt >= vote_min_) {
+                    if (win_cnt >= vote_min_ && win_name != stable_name_) {
+                        stable_name_ = win_name;
+                        last_good_ts_ = now_s;
                         float win_sim = 0.0f;
                         for (const auto& v : votes_) {
                             if (v.name == win_name && v.sim > win_sim) win_sim = v.sim;
                         }
+                        stable_sim_ = win_sim;
+                    }
+
+                    if (!stable_name_.empty()) {
                         face_msg.known = true;
-                        face_msg.name = win_name;
-                        face_msg.similarity = win_sim;
+                        face_msg.name = stable_name_;
+                        face_msg.similarity = stable_sim_;
                     } else {
                         face_msg.known = false;
                         face_msg.name = "";
                         face_msg.similarity = sim;
                     }
+                    stable_unknown = stable_name_.empty();
+                } else {
+                    face_msg.similarity = 0.0f;
                 }
 
-                // ---- 陌生人拍照 / 待认领聚类 ----
+                // ---- 陌生人拍照 / 待认领聚类（仅稳定判定为“不认识”且本帧未命中时抓拍）----
                 if (unknown_capture_ && enrolling_name_.empty() && f.score >= 0.6f &&
-                    eye_dist >= capture_min_eye_) {
-                    if (raw_unknown) {
-                        unknown_streak_++;
-                    } else {
-                        unknown_streak_ = 0;
-                    }
+                    eye_dist >= capture_min_eye_ && stable_unknown && raw_unknown) {
+                    unknown_streak_++;
                     if (unknown_streak_ >= capture_min_frames_) {
                         capture_unknown(emb, crop);
                         unknown_streak_ = 0;
@@ -792,44 +869,52 @@ private:
 
                 // ---- 出现事件（语音问好/陌生人提问 + 已登记人物留痕）----
                 {
-                    double now_s = unix_now();
+                    last_face_ts_ = now_s;
                     std::string label;
                     bool definite = false;
                     if (face_msg.known) {
                         label = face_msg.name;
                         definite = true;
-                    } else if (raw_unknown && enrolling_name_.empty() && f.score >= 0.6f &&
+                        unknown_since_ = 0.0;
+                    } else if (enrolling_name_.empty() && f.score >= 0.6f &&
                                eye_dist >= capture_min_eye_) {
-                        label = "__unknown__";
-                        definite = true;
+                        // 陌生人要连续保持未知超过 unknown_greet_delay_s 才算“出现”，
+                        // 避免在阈值附近抖动时立刻改口播报
+                        if (unknown_since_ <= 0.0) unknown_since_ = now_s;
+                        if (now_s - unknown_since_ >= unknown_greet_delay_s_) {
+                            label = "__unknown__";
+                            definite = true;
+                        }
+                    } else {
+                        unknown_since_ = 0.0;
                     }
-                    if (definite) {
-                        last_face_ts_ = now_s;
-                        if (presence_label_ != label) {
-                            presence_label_ = label;
-                            bool dup = (last_event_key_ == label && (now_s - last_event_ts_) < 4.0);
-                            if (!dup) {
-                                last_event_key_ = label;
-                                last_event_ts_ = now_s;
-                                std_msgs::msg::String ev;
-                                if (label == "__unknown__") {
-                                    ev.data = "unknown";
-                                    pub_event_->publish(ev);
-                                } else {
-                                    ev.data = "known:" + label;
-                                    pub_event_->publish(ev);
-                                    events_.add(label, face_msg.similarity, now_s, 200);
-                                    if (!events_.save(events_file_)) {
-                                        RCLCPP_WARN(this->get_logger(), "保存出现记录失败");
-                                    }
-                                    write_state();
+                    if (definite && presence_label_ != label) {
+                        presence_label_ = label;
+                        // 同一身份冷却：避免反复问候/记录刷屏（历史记录也在冷却内不重复写）
+                        auto it = greet_last_ts_.find(label);
+                        bool cooldown = (it != greet_last_ts_.end() &&
+                                         (now_s - it->second) < greet_cooldown_s_);
+                        if (!cooldown) {
+                            greet_last_ts_[label] = now_s;
+                            std_msgs::msg::String ev;
+                            if (label == "__unknown__") {
+                                ev.data = "unknown";
+                                pub_event_->publish(ev);
+                            } else {
+                                ev.data = "known:" + label;
+                                pub_event_->publish(ev);
+                                events_.add(label, face_msg.similarity, now_s, 200);
+                                if (!events_.save(events_file_)) {
+                                    RCLCPP_WARN(this->get_logger(), "保存出现记录失败");
                                 }
+                                write_state();
                             }
                         }
                     }
                 }
             } else {
                 unknown_streak_ = 0;
+                unknown_since_ = 0.0;
             }
         }
 
@@ -931,6 +1016,10 @@ private:
     std::string state_file_;
     bool enable_face_id_;
     float face_threshold_;
+    float face_threshold_exit_;
+    double known_hold_s_;
+    double unknown_greet_delay_s_;
+    double greet_cooldown_s_;
     int enroll_samples_;
     int vote_window_;
     int vote_min_;
@@ -958,8 +1047,13 @@ private:
     // 出现事件/语音问好状态（C++ 只发事件，语音由 face_greeter 节点负责）
     std::string presence_label_;
     double last_face_ts_ = 0.0;
-    std::string last_event_key_;
-    double last_event_ts_ = 0.0;
+    // 识别稳定（滞回）：已确认身份与最近一次达标时间
+    std::string stable_name_;
+    float stable_sim_ = 0.0f;
+    double last_good_ts_ = 0.0;
+    // 陌生人持续未知计时；各事件 key 最近一次触发时间（冷却用）
+    double unknown_since_ = 0.0;
+    std::map<std::string, double> greet_last_ts_;
 
     struct VoteItem {
         std::string name;
