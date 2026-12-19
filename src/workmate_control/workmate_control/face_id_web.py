@@ -5,20 +5,25 @@
   与 pending/*.jpg（待认领缩略图）、people/*.jpg（已登记头像）
 - 待认领：输入姓名 → /face_id/assign "<id> <姓名>"；忽略 → /face_id/dismiss "<id>"
 - 已登记的人：头像 + 名字 + 特征数；改名为已有名字会自动合并 → /face_id/rename "<旧>\t<新>"；
-  删除 → /face_id/forget "<姓名>"
+  删除 → /face_id/forget "<姓名>"；也可直接上传照片（一张或多张）登记/追加特征
+- 上传照片：/api/enroll_photo → /face_id/enroll_photo (CompressedImage)，结果等 /face_id/enroll_result
 - 识别记录：已登记的人出现时由节点记录（events），页面按时间倒序列出
 
 仅依赖标准库 + rclpy/std_msgs（无额外 pip 依赖）
 """
+import base64
 import json
 import os
 import re
 import threading
+import uuid
+from array import array
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 import rclpy
 from rclpy.node import Node
+from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import String
 
 PAGE_HTML = r"""<!DOCTYPE html>
@@ -75,6 +80,13 @@ button.ghost.plain:hover { color:var(--accent); border-color:var(--accent); }
 .person .acts button { padding:4px 8px; font-size:12px; }
 .person .edit-row { display:flex; gap:6px; align-items:center; }
 .person .edit-row input { padding:5px 8px; }
+.enroll-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+.enroll-bar input[type=text] { width:220px; flex:none; padding:8px 10px; }
+.file-btn { display:inline-flex; align-items:center; background:var(--accent); color:#fff;
+            padding:8px 12px; border-radius:9px; font-size:13px; cursor:pointer; white-space:nowrap; }
+.file-btn:hover { background:var(--accent-h); }
+.file-btn.busy { opacity:.5; pointer-events:none; }
+.up-status { color:var(--sub); font-size:12px; }
 .events { display:flex; flex-direction:column; gap:8px; }
 .event { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:8px 12px;
          display:flex; align-items:center; gap:10px; font-size:13px; }
@@ -101,8 +113,13 @@ button.ghost.plain:hover { color:var(--accent); border-color:var(--accent); }
     <div id="pending" class="grid"></div>
   </section>
   <section>
-    <h2>已登记的人<span class="hint">可改名（改成已有名字会合并）或删除</span></h2>
-    <div id="peopleEmpty" class="empty" style="display:none">还没有登记任何人。认领上面的陌生面孔后，这里会出现头像和名字。</div>
+    <h2>已登记的人<span class="hint">可改名（改成已有名字会合并）、删除，或直接上传照片登记</span></h2>
+    <div class="enroll-bar">
+      <input id="upName" type="text" list="names" maxlength="32" placeholder="输入姓名（已有名字会追加特征）">
+      <label class="file-btn" id="upLabel">上传照片登记<input id="upFiles" type="file" accept="image/*" multiple hidden></label>
+      <span id="upStatus" class="up-status"></span>
+    </div>
+    <div id="peopleEmpty" class="empty" style="display:none">还没有登记任何人。可以认领上面的陌生面孔，或直接上传照片登记。</div>
     <div id="people" class="people"></div>
   </section>
   <section>
@@ -334,6 +351,62 @@ function renderEvents(force) {
   }
 }
 
+// ---------- 上传照片登记 ----------
+function setUploadBusy(busy) {
+  const lbl = $('upLabel');
+  if (!lbl) return;
+  lbl.classList.toggle('busy', busy);
+  $('upName').disabled = busy;
+}
+function fileToJpegDataUrl(file, maxSide = 1280, quality = 0.9) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+        const w = Math.max(1, Math.round(img.naturalWidth * scale));
+        const h = Math.max(1, Math.round(img.naturalHeight * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        URL.revokeObjectURL(url);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch (e) { URL.revokeObjectURL(url); reject(new Error('图片处理失败')); }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片无法读取')); };
+    img.src = url;
+  });
+}
+async function uploadPhotos(files) {
+  const arr = Array.from(files || []);
+  if (!arr.length) return;
+  const name = $('upName').value.trim();
+  if (!name) { $('upName').focus(); toast('请先输入姓名'); $('upFiles').value = ''; return; }
+  setUploadBusy(true);
+  let okN = 0, failN = 0;
+  for (let i = 0; i < arr.length; i++) {
+    $('upStatus').textContent = `上传中 ${i + 1}/${arr.length}…`;
+    try {
+      const dataUrl = await fileToJpegDataUrl(arr[i]);
+      const r = await api('/api/enroll_photo', {name, image: dataUrl});
+      okN++;
+      $('upStatus').textContent = r.message || `已登记 ${okN} 张`;
+    } catch (e) {
+      failN++;
+      $('upStatus').textContent = `第 ${i + 1} 张失败：${e.message}`;
+      toast(`第 ${i + 1} 张失败：${e.message}`);
+    }
+  }
+  $('upFiles').value = '';
+  setUploadBusy(false);
+  if (okN) {
+    $('upStatus').textContent = `完成：成功 ${okN} 张${failN ? `，失败 ${failN} 张` : ''}`;
+    toast(`已登记 ${okN} 张${failN ? `，失败 ${failN} 张` : ''}`);
+    refresh();
+  }
+}
+
 function render() {
   const g = state.gallery || [], p = state.pending || [];
   $('stats').textContent = `已登记 ${g.length} 人 · 待认领 ${p.length} 个 · 识别记录 ${(state.events || []).length} 条`;
@@ -354,6 +427,7 @@ async function refresh() {
     $('stats').textContent = '连接机器人失败，重试中…';
   }
 }
+$('upFiles').addEventListener('change', ev => uploadPhotos(ev.target.files));
 refresh();
 setInterval(refresh, 2000);
 </script>
@@ -372,6 +446,8 @@ class FaceIdWebNode(Node):
         self.declare_parameter("dismiss_topic", "/face_id/dismiss")
         self.declare_parameter("forget_topic", "/face_id/forget")
         self.declare_parameter("rename_topic", "/face_id/rename")
+        self.declare_parameter("enroll_photo_topic", "/face_id/enroll_photo")
+        self.declare_parameter("enroll_result_topic", "/face_id/enroll_result")
 
         self.faces_dir = os.path.expanduser(
             str(self.get_parameter("faces_dir").value))
@@ -389,7 +465,13 @@ class FaceIdWebNode(Node):
             String, str(self.get_parameter("forget_topic").value), 10)
         self.pub_rename = self.create_publisher(
             String, str(self.get_parameter("rename_topic").value), 10)
+        self.pub_photo = self.create_publisher(
+            CompressedImage, str(self.get_parameter("enroll_photo_topic").value), 10)
         self._lock = threading.Lock()
+        self._waiters = {}
+        self._result_sub = self.create_subscription(
+            String, str(self.get_parameter("enroll_result_topic").value),
+            self._on_enroll_result, 10)
 
         handler = _make_handler(self)
         self.httpd = ThreadingHTTPServer((self.bind_address, self.port), handler)
@@ -400,6 +482,42 @@ class FaceIdWebNode(Node):
         self.get_logger().info(
             "🌐 人脸认领页面已启动: http://%s:%d/ (faces_dir=%s)" %
             (self.bind_address, self.port, self.faces_dir))
+
+    def _on_enroll_result(self, msg):
+        parts = str(msg.data).split("\t", 2)
+        if len(parts) < 2:
+            return
+        req_id, status = parts[0], parts[1]
+        text = parts[2] if len(parts) > 2 else ""
+        with self._lock:
+            slot = self._waiters.get(req_id)
+        if slot is None:
+            return
+        slot["status"] = status
+        slot["message"] = text
+        slot["event"].set()
+
+    def enroll_photo(self, name, jpeg_bytes, timeout=15.0):
+        """发布照片给 face_retina_node 处理并等待结果；返回 (ok, message)"""
+        req_id = uuid.uuid4().hex[:12]
+        slot = {"event": threading.Event(), "status": "", "message": ""}
+        with self._lock:
+            self._waiters[req_id] = slot
+        try:
+            img = CompressedImage()
+            img.format = "jpeg"
+            img.header.frame_id = "%s\t%s" % (req_id, name)
+            img.data = array("B", jpeg_bytes)
+            with self._lock:
+                self.pub_photo.publish(img)
+            if not slot["event"].wait(timeout):
+                return False, "机器人处理超时"
+            ok = (slot["status"] == "ok")
+            text = slot["message"] or ("登记成功" if ok else "登记失败")
+            return ok, text
+        finally:
+            with self._lock:
+                self._waiters.pop(req_id, None)
 
     def publish(self, kind, data):
         with self._lock:
@@ -486,7 +604,8 @@ def _make_handler(node):
                 ln = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 ln = 0
-            if ln <= 0 or ln > 8192:
+            max_len = 10 * 1024 * 1024 if path == "/api/enroll_photo" else 8192
+            if ln <= 0 or ln > max_len:
                 self._json(400, {"error": "bad body"})
                 return
             try:
@@ -525,6 +644,33 @@ def _make_handler(node):
                         return
                     node.publish("rename", old + "\t" + new)
                     self._json(200, {"ok": True})
+                elif path == "/api/enroll_photo":
+                    name = str(body.get("name", "")).strip()
+                    if not _safe_name(name):
+                        self._json(400, {"error": "姓名不合法"})
+                        return
+                    img_b64 = body.get("image", "")
+                    if not isinstance(img_b64, str) or not img_b64:
+                        self._json(400, {"error": "缺少图片"})
+                        return
+                    if img_b64.startswith("data:") and "," in img_b64:
+                        img_b64 = img_b64.split(",", 1)[1]
+                    try:
+                        jpeg = base64.b64decode(img_b64, validate=True)
+                    except Exception:
+                        self._json(400, {"error": "图片编码错误"})
+                        return
+                    if not jpeg:
+                        self._json(400, {"error": "图片为空"})
+                        return
+                    if len(jpeg) > 6 * 1024 * 1024:
+                        self._json(400, {"error": "图片过大（压缩后应小于 6MB）"})
+                        return
+                    ok, msg_text = node.enroll_photo(name, jpeg)
+                    if ok:
+                        self._json(200, {"ok": True, "message": msg_text})
+                    else:
+                        self._json(400, {"error": msg_text})
                 else:
                     self._json(404, {"error": "not found"})
             except (TypeError, ValueError):

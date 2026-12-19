@@ -80,7 +80,8 @@ http://<机器人IP>:8765/
 页面内容：
 - **待认领的面孔**：按最近出现排序（显示出现次数/时间），卡片输入框填名字点“登记”
   （输入已有名字 = 合并到该人）或“忽略”
-- **已登记的人**：头像缩略图 + 名字 + 特征数，支持**改名**（改成已有名字会合并两个人，历史记录同步改名）和**删除**
+- **已登记的人**：头像缩略图 + 名字 + 特征数，支持**改名**（改成已有名字会合并两个人，历史记录同步改名）、**删除**，
+  以及**上传照片登记**：输入姓名选一张或多张照片（可多选；已有名字会追加特征/补头像）→ 浏览器端自动按 EXIF 摆正并缩到最长边 ≤1280 的 JPEG 上传（≤6MB）→ 节点检测最大人脸、对齐、ArcFace 提特征入库；照片中无人脸/人脸太小/多张脸会返回明确提示（多张脸取最大）
 - **识别记录**：已登记的人每次出现自动留痕（头像、名字、时间、相似度），最新在前（节点保留最近 200 条）
 
 `face_id_web` 节点随 bringup 启动（`workmate_control/face_id_web.py`，仅标准库 + rclpy），也可单独跑：
@@ -121,6 +122,7 @@ ros2 run npu_tracker_node face_retina_node -p show_image:=true                 #
 | `pending_threshold` | `0.45` | 待认领聚类合并阈值（同一人不同帧达到才并到一张卡；可在线调） |
 | `max_pending` / `max_pending_embeddings` | `30` / `8` | 最多待认领人数（超出丢最久未见）/ 每张卡最多存的特征条数 |
 | `enroll_topic` / `forget_topic` / `assign_topic` / `dismiss_topic` / `rename_topic` | `/face_id/enroll` `/face_id/forget` `/face_id/assign` `/face_id/dismiss` `/face_id/rename` | 人脸库维护话题（std_msgs/String；rename 为 `旧名\t新名`） |
+| `enroll_photo_topic` / `enroll_result_topic` | `/face_id/enroll_photo` / `/face_id/enroll_result` | 上传照片登记：CompressedImage（`header.frame_id = "<请求id>\t<姓名>"`，data=图片字节）；结果 String `"<请求id>\t<ok|err>\t<消息>"` |
 | `event_topic` | `/face_id/event` | 出现事件（`known:<姓名>` / `unknown`，留给语音问好） |
 | `enroll_samples` | `6` | 话题录入采样帧数（8 秒内采不够自动取消） |
 | `vote_window` / `vote_min` | `3` / `2` | 多帧投票窗口 / 最少命中帧数（`vote_min:=1` 为逐帧输出） |

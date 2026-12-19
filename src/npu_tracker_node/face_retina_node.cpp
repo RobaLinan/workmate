@@ -42,6 +42,7 @@
 
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/image.hpp"
+#include "sensor_msgs/msg/compressed_image.hpp"
 #include "geometry_msgs/msg/point_stamped.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "cv_bridge/cv_bridge.h"
@@ -162,6 +163,10 @@ public:
         rename_topic_ = this->get_parameter("rename_topic").as_string();
         this->declare_parameter<std::string>("event_topic", "/face_id/event");
         event_topic_ = this->get_parameter("event_topic").as_string();
+        this->declare_parameter<std::string>("enroll_photo_topic", "/face_id/enroll_photo");
+        enroll_photo_topic_ = this->get_parameter("enroll_photo_topic").as_string();
+        this->declare_parameter<std::string>("enroll_result_topic", "/face_id/enroll_result");
+        enroll_result_topic_ = this->get_parameter("enroll_result_topic").as_string();
         this->declare_parameter<int>("enroll_samples", 6);
         enroll_samples_ = std::max(1, (int)this->get_parameter("enroll_samples").as_int());
         this->declare_parameter<int>("vote_window", 3);
@@ -200,6 +205,9 @@ public:
         pub_detect_ = this->create_publisher<geometry_msgs::msg::PointStamped>(output_topic_, 10);
         pub_face_ = this->create_publisher<npu_tracker_node::msg::FaceRecognition>(face_topic_, 10);
         pub_event_ = this->create_publisher<std_msgs::msg::String>(event_topic_, 10);
+        pub_enroll_result_ = this->create_publisher<std_msgs::msg::String>(enroll_result_topic_, 10);
+        sub_enroll_photo_ = this->create_subscription<sensor_msgs::msg::CompressedImage>(
+            enroll_photo_topic_, 10, std::bind(&FaceRetinaNode::on_enroll_photo, this, std::placeholders::_1));
         sub_image_ = this->create_subscription<sensor_msgs::msg::Image>(
             "/image_raw", rclcpp::SensorDataQoS(),
             std::bind(&FaceRetinaNode::image_callback, this, std::placeholders::_1));
@@ -429,6 +437,94 @@ private:
             }
         }
         RCLCPP_WARN(this->get_logger(), "忽略失败：待认领 #%d 不存在", id);
+    }
+
+    // ---------- 上传照片登记（网页端上传照片）----------
+    // 话题类型 sensor_msgs/CompressedImage：
+    //   header.frame_id = "<request_id>\t<姓名>"（无 \t 时整串当作姓名，request_id 为空）
+    //   format = "jpeg"（内容由 cv::imdecode 自动识别），data = 图片字节
+    // 处理结果发到 enroll_result_topic："<request_id>\t<ok|err>\t<消息>"
+    void on_enroll_photo(const sensor_msgs::msg::CompressedImage::SharedPtr msg)
+    {
+        std::string meta = msg ? msg->header.frame_id : "";
+        std::string req_id, name;
+        size_t tab = meta.find('\t');
+        if (tab == std::string::npos) {
+            name = trim_str(meta);
+        } else {
+            req_id = meta.substr(0, tab);
+            name = trim_str(meta.substr(tab + 1));
+        }
+        auto reply = [this, &req_id](const std::string &status, const std::string &text) {
+            std_msgs::msg::String r;
+            r.data = req_id + "\t" + status + "\t" + text;
+            pub_enroll_result_->publish(r);
+        };
+        if (name.empty()) { reply("err", "姓名为空"); return; }
+        if (!arc_ready_) { reply("err", "ArcFace 未启用或加载失败"); return; }
+        if (!msg || msg->data.empty()) { reply("err", "图片为空"); return; }
+
+        cv::Mat encoded(1, (int)msg->data.size(), CV_8UC1,
+                        const_cast<unsigned char *>(msg->data.data()));
+        cv::Mat decoded;
+        try {
+            decoded = cv::imdecode(encoded, cv::IMREAD_COLOR);
+        } catch (const cv::Exception &e) {
+            RCLCPP_WARN(this->get_logger(), "上传图片解码异常: %s", e.what());
+        }
+        if (decoded.empty()) { reply("err", "图片解码失败（请用 JPG/PNG）"); return; }
+
+        // RetinaFace 输入 RGB888（不翻转：上传照片本身就是正向的）
+        cv::Mat rgb;
+        cv::cvtColor(decoded, rgb, cv::COLOR_BGR2RGB);
+        if (!rgb.isContinuous()) rgb = rgb.clone();
+        image_buffer_t src;
+        memset(&src, 0, sizeof(src));
+        src.width = rgb.cols;
+        src.height = rgb.rows;
+        src.format = IMAGE_FORMAT_RGB888;
+        src.size = get_image_size(&src);
+        src.virt_addr = rgb.data;
+
+        retinaface_result result;
+        int ret = inference_retinaface_model(&app_ctx_, &src, &result);
+        if (ret != 0) { reply("err", "人脸检测失败"); return; }
+        if (result.count <= 0) { reply("err", "未检测到人脸，请换一张正脸清晰的照片"); return; }
+
+        int best = -1, best_area = 0;
+        for (int i = 0; i < result.count; ++i) {
+            int w = result.object[i].box.right - result.object[i].box.left;
+            int h = result.object[i].box.bottom - result.object[i].box.top;
+            if (w * h > best_area) { best_area = w * h; best = i; }
+        }
+        const retinaface_object_t &f = result.object[best];
+        double edx = f.ponit[0].x - f.ponit[1].x, edy = f.ponit[0].y - f.ponit[1].y;
+        double eye_dist = std::sqrt(edx * edx + edy * edy);
+        if (eye_dist < 15.0) { reply("err", "人脸太小，请换更清晰/更近的照片"); return; }
+
+        cv::Mat crop = align_face_arcface(decoded, f.ponit, 112);
+        cv::Mat crop_rgb;
+        cv::cvtColor(crop, crop_rgb, cv::COLOR_BGR2RGB);
+        if (!crop_rgb.isContinuous()) crop_rgb = crop_rgb.clone();
+        std::vector<float> emb((size_t)arcface_dim_, 0.0f);
+        int dim = inference_arcface_model(&arc_ctx_, crop_rgb.data, emb.data(), (int)emb.size());
+        if (dim <= 0) { reply("err", "特征提取失败"); return; }
+        emb.resize((size_t)dim);
+
+        FaceGalleryPerson *ex = gallery_.find(name);
+        bool had_thumb = (ex != nullptr && !ex->thumb.empty());
+        std::string thumb = save_person_thumb_from_crop(crop);
+        gallery_.enroll(name, {emb}, 30, thumb);
+        if (had_thumb && !thumb.empty()) remove_people_thumb(thumb);
+        if (!gallery_.save(gallery_file_)) { reply("err", "保存人脸库失败"); return; }
+        write_state();
+        FaceGalleryPerson *after = gallery_.find(name);
+        size_t n_embs = after ? after->embeddings.size() : 0;
+        std::string msg_text = "已登记「" + name + "」，共 " + std::to_string(n_embs) + " 条特征";
+        if (result.count > 1) msg_text += "（检测到多张脸，已取最大的一张）";
+        reply("ok", msg_text);
+        RCLCPP_INFO(this->get_logger(), "🖼️ 上传照片登记 [%s]: %s (原图 %dx%d, %d 张脸)",
+                    name.c_str(), msg_text.c_str(), decoded.cols, decoded.rows, result.count);
     }
 
     void on_rename(const std_msgs::msg::String::SharedPtr msg)
@@ -994,11 +1090,13 @@ private:
     // ---- 人脸识别成员 ----
     rclcpp::Publisher<npu_tracker_node::msg::FaceRecognition>::SharedPtr pub_face_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub_event_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub_enroll_result_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_enroll_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_forget_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_assign_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_dismiss_;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sub_rename_;
+    rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr sub_enroll_photo_;
     std::string face_topic_;
     std::string enroll_topic_;
     std::string forget_topic_;
@@ -1006,6 +1104,8 @@ private:
     std::string dismiss_topic_;
     std::string rename_topic_;
     std::string event_topic_;
+    std::string enroll_photo_topic_;
+    std::string enroll_result_topic_;
     std::string arcface_model_path_;
     std::string faces_dir_;
     std::string gallery_file_;
