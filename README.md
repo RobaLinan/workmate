@@ -20,6 +20,7 @@ ONNX 策略部署、语音/表情/视觉凝视与人脸识别。
 | `rl/` | Isaac Lab 强化学习环境、训练/评估/导出脚本与 ONNX 策略 |
 | `models/` | 机器人端部署的凝视策略与 `run_gaze.py` |
 | `esp32_code/` | ESP32-S3 总线舵机控制固件（Arduino） |
+| `cad/` | 机械臂结构 CAD 源文件（FreeCAD / 3MF / 外购件 STEP 模型） |
 | `test_py_node/` | 语音/对话/HTTP 桥接等实验节点 |
 | `deploy/`、`robotup.sh`、`Makefile` | systemd 服务、启动脚本与训练/部署命令 |
 
