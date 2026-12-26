@@ -11,6 +11,13 @@ ONNX 策略部署、语音/表情/视觉凝视与人脸识别。
 - **语音交互**：Home Assistant Cloud ASR/TTS、DeepSeek 对话、语音问好与 TTS 本地缓存
 - **ESP32-S3 固件**：`esp32_code/` 下 Arduino 版总线舵机控制与 micro-ROS 桥接
 
+## 实机展示
+
+|  |  |
+|:---:|:---:|
+| ![Workmate 微笑表情](docs/images/workmate-1.jpg) | ![Workmate 办公室实机](docs/images/workmate-2.jpg) |
+| ![Workmate 绿色灯环](docs/images/workmate-3.jpg) | ![Workmate 侧面姿态](docs/images/workmate-4.jpg) |
+
 ## 仓库结构
 
 | 路径 | 说明 |
@@ -23,6 +30,7 @@ ONNX 策略部署、语音/表情/视觉凝视与人脸识别。
 | `cad/` | 机械臂结构 CAD 源文件（FreeCAD / 3MF / 外购件 STEP 模型） |
 | `test_py_node/` | 语音/对话/HTTP 桥接等实验节点 |
 | `deploy/`、`robotup.sh`、`Makefile` | systemd 服务、启动脚本与训练/部署命令 |
+| `docs/images/` | 实机照片 |
 
 ## 快速开始
 
