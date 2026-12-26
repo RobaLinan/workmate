@@ -1,7 +1,48 @@
 # WorkMate
 
 4 轴桌面机械臂（RK3588 + ESP32-S3 总线舵机 + USB 摄像头）：Isaac Lab 强化学习训练、
-ONNX 策略部署、语音/表情/视觉凝视。
+ONNX 策略部署、语音/表情/视觉凝视与人脸识别。
+
+## 功能特性
+
+- **4 轴机械臂控制**：URDF / MoveIt / ROS 2 Humble bringup，总线舵机 + micro-ROS
+- **Gaze 视觉凝视**：Isaac Lab + rsl_rl 强化学习训练，导出 ONNX 策略部署到 RK3588
+- **人脸识别**：RetinaFace + ArcFace RKNN(NPU) 检测识别，陌生人抓拍、多帧投票、网页认领与照片登记
+- **语音交互**：Home Assistant Cloud ASR/TTS、DeepSeek 对话、语音问好与 TTS 本地缓存
+- **ESP32-S3 固件**：`esp32_code/` 下 Arduino 版总线舵机控制与 micro-ROS 桥接
+
+## 仓库结构
+
+| 路径 | 说明 |
+|---|---|
+| `config/` | URDF、ROS 2 launch 与控制器配置 |
+| `src/` | ROS 2 功能包：`npu_tracker_node`、`workmate_control`、`workmate_rl`、`workmate_bringup`、`workmate_description`、`workmate_moveit_config`、`robot_expression`、`mpp_cam_ros2` 等 |
+| `rl/` | Isaac Lab 强化学习环境、训练/评估/导出脚本与 ONNX 策略 |
+| `models/` | 机器人端部署的凝视策略与 `run_gaze.py` |
+| `esp32_code/` | ESP32-S3 总线舵机控制固件（Arduino） |
+| `test_py_node/` | 语音/对话/HTTP 桥接等实验节点 |
+| `deploy/`、`robotup.sh`、`Makefile` | systemd 服务、启动脚本与训练/部署命令 |
+
+## 快速开始
+
+### 机器人端（ROS 2 Humble）
+
+```bash
+colcon build
+source install/setup.bash
+ros2 launch workmate_bringup workmate.launch.py
+```
+
+> 首次使用前请按实际环境修改 `esp32_code/config.cpp` 中的 WiFi SSID/密码与 micro-ROS Agent IP，
+> 并确认各节点参数（Home Assistant 地址 `ha_url`、模型路径、摄像头设备号等）。
+> `Makefile` 默认使用 SSH 别名 `thinkoffice`（训练机）与 `workmate`（机器人），请按需调整 `TRAIN_HOST` / `BOT_HOST`。
+
+### 配置与密钥
+
+- 不要提交真实密钥；以下本地文件已被 `.gitignore` 忽略：
+  - `~/secrets/ha.token`：Home Assistant 长期访问令牌
+  - `~/secrets/ds.api`：DeepSeek API Key
+- 默认 Home Assistant 地址为 `http://homeassistant.local:8123/`，可通过 ROS 2 参数 `-p ha_url:=...` 覆盖。
 
 ## Gaze 视觉凝视部署（v7 真机验证参数，2026-12-03）
 
@@ -162,3 +203,7 @@ RK3588 int8，校准集 300 张 LFW 对齐人脸）转出 `model/ArcFace_w600k_m
 
 `make sync`（rl/→thinkoffice）、`train`、`eval`、`deploy`（导出→机器人+本地 rl/exports）、
 `rundemo`/`run`/`track`（真机）、`sim`/`simgaze`（本地 RViz，域 87 隔离）。
+
+## License
+
+本项目采用 MIT License，详见 [LICENSE](LICENSE)。第三方组件、预编译库与模型文件遵循各自原始许可证。
